@@ -44,6 +44,7 @@ export function LedgerSplitEditor({
   onUnsplitDraft,
   onRecoveryReloadingChange,
   onRecoveryStateChange,
+  onKeyboardExit,
 }: {
   draft: SplitDraft
   hasChanges: boolean
@@ -62,14 +63,16 @@ export function LedgerSplitEditor({
   onUnsplitDraft: (categoryId: number | null) => void
   onRecoveryReloadingChange: (reloading: boolean) => void
   onRecoveryStateChange: (active: boolean) => void
+  onKeyboardExit: () => void
 }) {
   const [error, setError] = useState<string | null>(null)
-  const [appendFocusKey, setAppendFocusKey] = useState<string | null>(null)
+  const [focusKey, setFocusKey] = useState(() => draft.allocations[0]?.id == null ? draft.allocations[0]?.key ?? null : null)
   const [outcomeUnknown, setOutcomeUnknown] = useState(false)
   const [requiresReload, setRequiresReload] = useState(false)
   const [inspection, setInspection] = useState<LedgerRow | null | undefined>(undefined)
   const [reloading, setReloading] = useState(false)
-  const firstAmountRef = useRef<HTMLInputElement>(null)
+  const addRef = useRef<HTMLButtonElement>(null)
+  const saveRef = useRef<HTMLButtonElement>(null)
   const parentCents = parseLedgerAmount(draft.parentAmount)
   const parsed = draft.allocations.map((allocation, index) => ({ allocation, index, cents: parseLedgerAmount(allocation.amount) }))
   const ordinary = parsed.filter(({ allocation }) => !allocation.unassigned)
@@ -95,11 +98,6 @@ export function LedgerSplitEditor({
     return categoryProblem ? `Choose a category or explicitly select No category for split ${categoryProblem.index + 1}.` : null
   }
 
-  const firstCategoryId = draft.allocations[0]?.categoryId
-  useEffect(() => {
-    if (firstCategoryId !== null && firstCategoryId !== undefined) queueMicrotask(() => firstAmountRef.current?.focus())
-  }, [firstCategoryId])
-
   const update = (patch: Partial<SplitDraft>) => {
     if (disabled || outcomeUnknown || requiresReload) return
     onChange({ ...draft, ...patch })
@@ -116,10 +114,18 @@ export function LedgerSplitEditor({
   }
   const add = () => {
     const key = `new-${crypto.randomUUID()}`
-    setAppendFocusKey(key)
+    setFocusKey(key)
     update({ allocations: [...draft.allocations, { key, categoryId: null, categoryTouched: false, memo: '', amount: '', unassigned: false }] })
   }
-  const remove = (key: string) => update({ allocations: draft.allocations.filter((allocation) => allocation.key !== key) })
+  const remove = (key: string) => {
+    const line = Math.min(draft.allocations.findIndex((allocation) => allocation.key === key), draft.allocations.length - 2)
+    update({ allocations: draft.allocations.filter((allocation) => allocation.key !== key) })
+    requestAnimationFrame(() => {
+      if (document.activeElement !== document.body) return
+      const category = document.querySelector<HTMLElement>(`tr[data-ledger-edit-session="split-${draft.rowId}"][data-split-line="${line}"] td[data-column="category"] button.bp-cell-picker`)
+      ;(line >= 0 ? category : addRef.current)?.focus({ preventScroll: true })
+    })
+  }
   const remainderFor = (key: string) => parentCents === null ? null : parentCents - parsed.filter((item) => item.allocation.key !== key).reduce((sum, item) => sum + (item.cents ?? 0), 0)
   const fillRemaining = (key: string) => {
     const remainder = remainderFor(key)
@@ -162,7 +168,7 @@ export function LedgerSplitEditor({
       return item ? { ...allocation, amount: splitAmountText(item.cents + item.delta) } : allocation
     }) })
   }
-  const submit = async () => {
+  const submit = async (keyboard: boolean) => {
     if (frozen || !hasChanges) return
     if (parentCents === null) { setError('Enter a valid parent amount with no more than two decimal places.'); return }
     const validationError = allocationError(ordinary.filter(({ allocation }) => allocation.categoryTouched || allocation.memo.trim() || allocation.amount.trim()))
@@ -170,7 +176,20 @@ export function LedgerSplitEditor({
     if (meaningful.length < 2) { setError('A split needs at least two nonzero allocations.'); return }
     if (remaining !== 0) { setError('Allocation amounts must equal the parent amount exactly.'); return }
     const allocations = parsed.filter(({ allocation }) => allocation.unassigned || allocation.amount.trim() !== '').map(({ allocation, cents }) => ({ id: allocation.id, category_id: allocation.categoryId, memo: allocation.memo, amount_cents: cents!, ...(allocation.unassigned ? { unassigned: true } : {}) }))
+    if (keyboard) onKeyboardExit()
     try { await onSave({ kind: 'split', allocations }, draft.originalToken) } catch (caught) { saveFailure(caught) }
+  }
+  const exitOnKeyboard = (event: { detail: number }, exit: () => void) => {
+    if (event.detail === 0) onKeyboardExit()
+    exit()
+  }
+  const captureSessionKeys = (event: ReactKeyboardEvent) => {
+    if (isComposingKey(event.nativeEvent) || event.key !== 'Enter') return
+    if (event.repeat || event.metaKey || event.ctrlKey) {
+      event.preventDefault()
+      event.stopPropagation()
+    }
+    if (!event.repeat && (event.metaKey || event.ctrlKey)) saveRef.current?.click()
   }
   const spacer = categoryColumnIndex
   return <>
@@ -179,17 +198,17 @@ export function LedgerSplitEditor({
       const cents = parseLedgerAmount(allocation.amount)
       const onAmountBlur = () => normalizeAllocationAmount(allocation.key, allocation.amount, cents)
       const onAmountKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => { if (isComposingKey(event.nativeEvent)) return; if (event.key === 'Enter') event.preventDefault() }
-      return <tr className={`bp-split-allocation${allocation.unassigned ? ' is-unassigned' : ''}`} key={allocation.key} tabIndex={-1} data-ledger-edit-session={`split-${draft.rowId}`} data-split-line={index} onKeyDownCapture={(event) => { if (isComposingKey(event.nativeEvent)) return; if (event.key === 'Enter' && event.repeat) { event.preventDefault(); event.stopPropagation() } }} onKeyDown={(event) => { if (isComposingKey(event.nativeEvent)) return; if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); document.querySelector<HTMLButtonElement>(`[data-split-save="${draft.rowId}"]`)?.click() } }}>
+      return <tr className={`bp-split-allocation${allocation.unassigned ? ' is-unassigned' : ''}`} key={allocation.key} tabIndex={-1} data-ledger-edit-session={`split-${draft.rowId}`} data-split-line={index} onKeyDownCapture={captureSessionKeys}>
         <td colSpan={spacer} aria-hidden="true" />
-        <td className="bp-split-category" data-column="category"><div className="bp-split-line"><span className="bp-split-connector">{index === draft.allocations.length - 1 ? '└' : '├'}</span><LedgerCategoryPicker onAdvance={focusNextLedgerCell} ariaLabel="Allocation category" sessionId={`split-${draft.rowId}`} value={allocation.categoryId} categories={categories} disabled={disabled} emptyLabel={allocation.unassigned ? 'Unassigned split' : allocation.categoryTouched ? 'No category' : 'Choose category'} autoFocus={(index === 0 && allocation.categoryId === null && !allocation.categoryTouched) || appendFocusKey === allocation.key} onChange={(categoryId) => updateAllocation(allocation.key, { categoryId, categoryTouched: true, unassigned: false })} /></div></td>
+        <td className="bp-split-category" data-column="category"><div className="bp-split-line"><span className="bp-split-connector">{index === draft.allocations.length - 1 ? '└' : '├'}</span><LedgerCategoryPicker onAdvance={focusNextLedgerCell} ariaLabel="Allocation category" sessionId={`split-${draft.rowId}`} value={allocation.categoryId} categories={categories} disabled={disabled} emptyLabel={allocation.unassigned ? 'Unassigned split' : allocation.categoryTouched ? 'No category' : 'Choose category'} autoFocus={focusKey === allocation.key} onChange={(categoryId) => updateAllocation(allocation.key, { categoryId, categoryTouched: true, unassigned: false })} /></div></td>
         <td data-column="memo"><input className="bp-cell-input" aria-label="Allocation memo" value={allocation.memo} disabled={disabled} placeholder="Memo" onChange={(event) => updateAllocation(allocation.key, { memo: event.target.value })} onKeyDown={(event) => { if (isComposingKey(event.nativeEvent)) return; if (event.key === 'Enter') event.preventDefault() }} /></td>
         {separateAmountColumns ? <>
-          <td data-column="outflow"><LedgerDirectionalAmountInput ref={index === 0 ? firstAmountRef : undefined} aria-label="Allocation outflow" value={allocation.amount} direction="outflow" disabled={disabled} onChange={(amount) => updateAllocation(allocation.key, { amount })} onBlur={onAmountBlur} onKeyDown={onAmountKeyDown} /></td>
+          <td data-column="outflow"><LedgerDirectionalAmountInput aria-label="Allocation outflow" value={allocation.amount} direction="outflow" disabled={disabled} onChange={(amount) => updateAllocation(allocation.key, { amount })} onBlur={onAmountBlur} onKeyDown={onAmountKeyDown} /></td>
           <td data-column="inflow"><LedgerDirectionalAmountInput aria-label="Allocation inflow" value={allocation.amount} direction="inflow" disabled={disabled} onChange={(amount) => updateAllocation(allocation.key, { amount })} onBlur={onAmountBlur} onKeyDown={onAmountKeyDown} /></td>
-        </> : <td data-column="amount_cents"><input ref={index === 0 ? firstAmountRef : undefined} className={`bp-cell-input bp-amount-input${(cents ?? 0) < 0 ? ' is-negative' : ''}`} aria-label="Allocation amount" value={allocation.amount} disabled={disabled} inputMode="decimal" placeholder="0.00" onChange={(event) => { const amount = amountInputText(event.target.value); if (amount !== null) updateAllocation(allocation.key, { amount }) }} onBlur={() => { if (cents !== null && allocation.amount.trim() !== '' && splitAmountText(cents) !== allocation.amount) updateAllocation(allocation.key, { amount: splitAmountText(cents) }) }} onKeyDown={(event) => { if (isComposingKey(event.nativeEvent)) return; if (event.key === 'Enter') event.preventDefault() }} /></td>}
+        </> : <td data-column="amount_cents"><input className={`bp-cell-input bp-amount-input${(cents ?? 0) < 0 ? ' is-negative' : ''}`} aria-label="Allocation amount" value={allocation.amount} disabled={disabled} inputMode="decimal" placeholder="0.00" onChange={(event) => { const amount = amountInputText(event.target.value); if (amount !== null) updateAllocation(allocation.key, { amount }) }} onBlur={() => { if (cents !== null && allocation.amount.trim() !== '' && splitAmountText(cents) !== allocation.amount) updateAllocation(allocation.key, { amount: splitAmountText(cents) }) }} onKeyDown={(event) => { if (isComposingKey(event.nativeEvent)) return; if (event.key === 'Enter') event.preventDefault() }} /></td>}
         <td className="bp-split-remove-cell" colSpan={Math.max(1, columnCount - spacer - (separateAmountColumns ? 4 : 3))}><span className="bp-split-row-actions">{!allocation.unassigned && <Button size="sm" title="Set this line to the unallocated amount" disabled={frozen || remainder === null || remainder === cents} onClick={() => fillRemaining(allocation.key)}><DollarSign aria-hidden="true" />Remainder</Button>}<Button size="sm" variant="danger" iconOnly title="Remove allocation" aria-label="Remove allocation" disabled={frozen} onClick={() => remove(allocation.key)}><Trash2 aria-hidden="true" /></Button></span></td>
       </tr>
     })}
-    <tr className="bp-split-footer" tabIndex={-1} data-ledger-edit-session={`split-${draft.rowId}`}><td className="bp-split-feedback" colSpan={spacer}>{error && <span className="bp-split-error" role="alert">{error}</span>}{inspection !== undefined && <span className="bp-split-inspection">{inspection ? <>Saved: {splitAmountText(inspection.amount_cents)} · {inspection.allocations.length ? inspection.allocations.map((allocation) => `${allocation.category_name ?? (allocation.unassigned ? 'Unassigned split' : 'No category')} ${splitAmountText(allocation.amount_cents)}`).join(', ') : inspection.category_name ? inspection.subcategory_name ? `${inspection.category_name}: ${inspection.subcategory_name}` : inspection.category_name : 'No category'}</> : 'Register refreshed. Inspect the saved transaction, then discard this uncertain draft.'}</span>}</td><td className="bp-split-footer-cell" colSpan={columnCount - spacer}><div className="bp-split-footer-content"><Button size="sm" disabled={frozen} onClick={add}><Plus aria-hidden="true" />Add split</Button><Button size="sm" disabled={frozen || remaining === null || remaining === 0 || ordinary.length === 0} onClick={distribute}><Scale aria-hidden="true" />Auto-distribute</Button><span className="bp-button-group bp-split-actions">{remaining !== null && remaining !== 0 && <span className="bp-split-state" role="status">{splitAmountText(remaining)} remaining</span>}{(outcomeUnknown || requiresReload) && inspection === undefined && <Button size="sm" disabled={recoveryDisabled || reloading} onClick={() => void onRefreshUnknown().then((current) => { setInspection(current); setError(current ? 'Saved transaction loaded for comparison.' : 'Register refreshed. The create outcome remains uncertain.') }).catch(() => setError('Refresh failed. Try refresh again before choosing an outcome.'))}>Refresh</Button>}{inspection && <Button size="sm" disabled={recoveryDisabled || reloading} onClick={() => { setReloading(true); onRecoveryReloadingChange(true); void onReloadSaved(inspection).then(() => { setOutcomeUnknown(false); setRequiresReload(false); setInspection(undefined); setError(null) }).catch(() => setError('Reload failed. Try Reload saved version again or cancel.')).finally(() => { setReloading(false); onRecoveryReloadingChange(false) }) }}>Reload saved version</Button>}{inspection !== undefined && <Button size="sm" disabled={recoveryDisabled || reloading} onClick={onDiscardUncertain}>Discard uncertain draft</Button>}<Button size="sm" title="Remove every split line and keep the first line's category" disabled={frozen} onClick={() => void unsplit()}><Merge aria-hidden="true" />Un-split</Button><Button data-split-save={draft.rowId} size="sm" variant="primary" title={disabled ? 'Saving…' : 'Save (Cmd/Ctrl+Enter)'} aria-label="Save split" disabled={frozen || !hasChanges} onClick={() => void submit()}><Save aria-hidden="true" />Save</Button><Button size="sm" title="Cancel" aria-label="Cancel split editing" disabled={disabled || reloading} onClick={onCancel}><X aria-hidden="true" />Cancel</Button></span></div></td></tr>
+    <tr className="bp-split-footer" tabIndex={-1} data-ledger-edit-session={`split-${draft.rowId}`} onKeyDownCapture={captureSessionKeys}><td className="bp-split-feedback" colSpan={spacer}>{error && <span className="bp-split-error" role="alert">{error}</span>}{inspection !== undefined && <span className="bp-split-inspection">{inspection ? <>Saved: {splitAmountText(inspection.amount_cents)} · {inspection.allocations.length ? inspection.allocations.map((allocation) => `${allocation.category_name ?? (allocation.unassigned ? 'Unassigned split' : 'No category')} ${splitAmountText(allocation.amount_cents)}`).join(', ') : inspection.category_name ? inspection.subcategory_name ? `${inspection.category_name}: ${inspection.subcategory_name}` : inspection.category_name : 'No category'}</> : 'Register refreshed. Inspect the saved transaction, then discard this uncertain draft.'}</span>}</td><td className="bp-split-footer-cell" colSpan={columnCount - spacer}><div className="bp-split-footer-content"><Button ref={addRef} size="sm" disabled={frozen} onClick={add}><Plus aria-hidden="true" />Add split</Button><Button size="sm" disabled={frozen || remaining === null || remaining === 0 || ordinary.length === 0} onClick={distribute}><Scale aria-hidden="true" />Auto-distribute</Button><span className="bp-button-group bp-split-actions">{remaining !== null && remaining !== 0 && <span className="bp-split-state" role="status">{splitAmountText(remaining)} remaining</span>}{(outcomeUnknown || requiresReload) && inspection === undefined && <Button size="sm" disabled={recoveryDisabled || reloading} onClick={() => void onRefreshUnknown().then((current) => { setInspection(current); setError(current ? 'Saved transaction loaded for comparison.' : 'Register refreshed. The create outcome remains uncertain.') }).catch(() => setError('Refresh failed. Try refresh again before choosing an outcome.'))}>Refresh</Button>}{inspection && <Button size="sm" disabled={recoveryDisabled || reloading} onClick={() => { setReloading(true); onRecoveryReloadingChange(true); void onReloadSaved(inspection).then(() => { setOutcomeUnknown(false); setRequiresReload(false); setInspection(undefined); setError(null) }).catch(() => setError('Reload failed. Try Reload saved version again or cancel.')).finally(() => { setReloading(false); onRecoveryReloadingChange(false) }) }}>Reload saved version</Button>}{inspection !== undefined && <Button size="sm" disabled={recoveryDisabled || reloading} onClick={(event) => exitOnKeyboard(event, onDiscardUncertain)}>Discard uncertain draft</Button>}<Button size="sm" title="Remove every split line and keep the first line's category" disabled={frozen} onClick={() => void unsplit()}><Merge aria-hidden="true" />Un-split</Button><Button ref={saveRef} data-split-save={draft.rowId} size="sm" variant="primary" title={disabled ? 'Saving…' : 'Save (Cmd/Ctrl+Enter)'} aria-label="Save split" disabled={frozen || !hasChanges} onClick={(event) => void submit(event.detail === 0)}><Save aria-hidden="true" />Save</Button><Button size="sm" title="Cancel" aria-label="Cancel split editing" disabled={disabled || reloading} onClick={(event) => exitOnKeyboard(event, onCancel)}><X aria-hidden="true" />Cancel</Button></span></div></td></tr>
   </>
 }

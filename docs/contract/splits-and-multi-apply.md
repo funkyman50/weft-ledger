@@ -42,7 +42,7 @@ This file is part of the [product contract](../PRODUCT_CONTRACT.md). It owns the
 
 ### Remaining amount and distribution
 
-- Each allocation row carries a Use remaining action that fills that line from the parent total minus all other amounts.
+- Each allocation row carries a **Remainder** action that fills that line from the parent total minus all other amounts.
 - Auto-distribute previews a receipt-wide adjustment across ordinary lines using absolute weights, excluding the system line.
 - It requires complete nonzero ordinary lines of one shared sign and rejects zero/sign-reversing results.
 - Largest fractional remainders receive rounding cents, with displayed order breaking ties.

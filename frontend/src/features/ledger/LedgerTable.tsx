@@ -1541,9 +1541,14 @@ export function LedgerRegisterTable({
 
   const saveSplit = useCallback(async (...args: Parameters<typeof saveEditorSplit>) => {
     const generation = filterViewGeneration
-    const saved = await saveEditorSplit(...args)
-    if (saved && mountedRef.current && filterViewGenerationRef.current === generation) setExpandedSplitIds((ids) => new Set(ids).add(saved.id))
-  }, [filterViewGeneration, saveEditorSplit])
+    const id = editingRef.current?.id
+    try {
+      const saved = await saveEditorSplit(...args)
+      if (saved && mountedRef.current && filterViewGenerationRef.current === generation) setExpandedSplitIds((ids) => new Set(ids).add(saved.id))
+    } finally {
+      if (keyboardRestoreRef.current?.id === id && editingRef.current?.id === id) keyboardRestoreRef.current = null
+    }
+  }, [editingRef, filterViewGeneration, saveEditorSplit])
 
   useEffect(() => {
     if (editTransactionId === null) return
@@ -1891,6 +1896,7 @@ export function LedgerRegisterTable({
         onUnsplitDraft={unsplitDraft}
         onRecoveryReloadingChange={setSplitRecoveryReloading}
         onRecoveryStateChange={setSplitRecoveryActive}
+        onKeyboardExit={() => { keyboardRestoreRef.current = { id: row.original.id, isNew: Boolean(editing?.isNew), entryOrigin: 'is_draft' in row.original ? row.original.entryOrigin : undefined } }}
       />}
       </Fragment>
     )
