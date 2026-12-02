@@ -1028,7 +1028,7 @@ export function LedgerRegisterTable({
           const pinned = isPinnedTransaction(transaction)
           return transaction.missing_pending
             ? <span className="bp-status bp-status-pending bp-status-missing" tabIndex={0} title={MISSING_PENDING_TOOLTIP} aria-label={MISSING_PENDING_TOOLTIP}>{statusLabel(transaction)}</span>
-            : <span className={`bp-status bp-status-${pinned ? transaction.status === 'cleared' ? 'cleared' : 'unmatched' : transaction.manually_cleared ? 'cleared' : transaction.status}`}>{pinned ? <UnmatchedStatus cleared={transaction.status === 'cleared'} /> : statusDisplay(transaction)}</span>
+            : <span className={`bp-status bp-status-${pinned ? 'unmatched' : transaction.manually_cleared ? 'cleared' : transaction.status}`}>{pinned ? <UnmatchedStatus /> : statusDisplay(transaction)}</span>
         },
         size: 85,
         minSize: 85,

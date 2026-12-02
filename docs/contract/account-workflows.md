@@ -135,7 +135,7 @@ Both ledgers show an ordinary editor's controls in its fixed-width Actions cell:
 - This separate user-owned override moves its signed amount from Uncleared to Cleared without changing Working, provider status, review state, matching eligibility, or its transfer counterpart.
 - Ordinary, split, accepted-match, and transfer parents are eligible.
 - Manual, posted, missing-pending, excluded, starting-balance, allocation, and draft rows are not.
-- After account initialization, visible unmatched planned manual parents permit ordinary Cleared/Uncleared status. Ordinary, split and transfer parents share this permission. Clearing preserves Working, review, matching eligibility and the other account's transfer side. Amount and metadata edits preserve ordinary manual clearance. Historical manual rows retain their local status controls.
+- After account initialization, visible planned manual parents permit ordinary Cleared/Uncleared status. Ordinary, split and transfer parents share this permission. Clearing moves the planned row from Unmatched into Cleared and ordinary chronological history while preserving Working, review, matching eligibility and the other account's transfer side. Amount and metadata edits preserve ordinary manual clearance. Historical manual rows retain their local status controls.
 - Planned manual clearance uses ordinary status, not the bank-pending C* override. It can align Cleared with the bank-reported balance before a bank transaction arrives. Bank difference remains Cleared minus bank current; no balance equality infers clearance or suppresses the warning.
 
 - Manual-clear commands validate current row state and edit token atomically and use explicit set/undo intent.
@@ -152,7 +152,7 @@ Both ledgers show an ordinary editor's controls in its fixed-width Actions cell:
 - Hover/focus and accessible text say `Manually cleared. Still pending at the bank.` All status-column labels use identical neutral text color, font family, size, and regular weight.
 - Dots alone carry status color, with the manual-clear asterisk as the sole text-color exception.
 - Posting returns the label to ordinary Cleared.
-- Status filtering says **Bank pending** for pending provider membership and **Cleared** for ordinary cleared rows, including local accounts. Planned rows retain their separate Unmatched identity.
+- Status filtering says **Bank pending** for pending provider membership and **Cleared** for ordinary cleared rows, including local accounts and locally cleared planned rows. Uncleared planned rows retain their separate Unmatched identity.
 - A manually cleared pending row remains Bank pending and cannot serve as a posted replacement.
 
 ### Review and matching

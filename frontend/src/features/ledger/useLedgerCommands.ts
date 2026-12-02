@@ -5,7 +5,7 @@ import { ApiError, apiClient } from '../../api/client'
 import { invalidateAccountAndTransactionQueries } from '../../api/hooks'
 import type { LedgerEditCommand, LedgerRow } from '../../api/types'
 
-type Overlay = Partial<Pick<LedgerRow, 'date' | 'payee_id' | 'category_id' | 'memo' | 'amount_cents' | 'flag' | 'approved' | 'status' | 'manually_cleared' | 'payee_name' | 'payee_kind' | 'category_name' | 'subcategory_name' | 'allocations' | 'category_assigned' | 'transfer'>>
+type Overlay = Partial<Pick<LedgerRow, 'date' | 'payee_id' | 'category_id' | 'memo' | 'amount_cents' | 'flag' | 'approved' | 'status' | 'manually_cleared' | 'pinned' | 'payee_name' | 'payee_kind' | 'category_name' | 'subcategory_name' | 'allocations' | 'category_assigned' | 'transfer'>>
 
 type CommandEntry = {
   generation: number
@@ -196,7 +196,7 @@ export function useLedgerCommands({
     const cleared = row.status === 'cleared' || row.status === 'reconciled'
     return submit(row.id, { status: cleared ? 'uncleared' : 'cleared', manually_cleared: false }, false,
       () => apiClient.post<LedgerRow>(`/api/transactions/${row.id}/clearance`, { intent: cleared ? 'uncleared' : 'cleared' }),
-      (saved) => ({ status: saved.status, manually_cleared: saved.manually_cleared }))
+      (saved) => ({ status: saved.status, manually_cleared: saved.manually_cleared, pinned: saved.pinned }))
   }, [submit])
 
   const recover = useCallback(() => {

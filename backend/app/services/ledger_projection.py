@@ -791,6 +791,7 @@ def _pinned(transaction, relationship, uses_plaid_workflow):
         and transaction.feed_historical_at is None
         and transaction.plaid_txn_id is None
         and relationship.relation is None
+        and transaction.status not in ("cleared", "reconciled")
     )
 
 

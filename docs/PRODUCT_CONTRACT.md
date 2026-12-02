@@ -63,7 +63,7 @@ Use the section index to find the rules affected by a task. Read their complete 
 | Canonical ascending chronology | Date, starting balance first, inflows, zero amounts, outflows, then stable ID within each class. Use effective signed amounts; descending reverses the entire sequence. Allocations stay with their parent and transfer sides use their own account sign. |
 | Plaid Item | One stored bank connection. Its account mappings can supply several local accounts. |
 | Bank feed | The provider connection and account mapping that refresh one local account. |
-| Planned row | A manual row created or moved into a Plaid-workflow account after connection that remains unmatched. Retained historical overlap is not a planned row. |
+| Planned row | A manual row created or moved into a Plaid-workflow account after connection that has no accepted bank match. Retained historical overlap is not a planned row. |
 | Missing pending | A provider-pending row reported removed before its final outcome is resolved. |
 | C* or Cleared* | A user override that treats an eligible bank-pending row as cleared while it remains pending at the bank. |
 | Edit token | A snapshot marker used to reject a command when relevant row facts have changed. |

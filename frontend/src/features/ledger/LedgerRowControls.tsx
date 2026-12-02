@@ -170,6 +170,6 @@ export function ManualClearStatus() {
   return <StatusHelp label={<>Cleared<span className="bp-manual-clear-asterisk">*</span></>} explanation="Manually cleared. Still pending at the bank." />
 }
 
-export function UnmatchedStatus({ cleared }: { cleared: boolean }) {
-  return <StatusHelp label="Unmatched" explanation={`Unmatched. ${cleared ? 'Cleared' : 'Uncleared'} in Weft. No bank transaction has been matched.`} />
+export function UnmatchedStatus() {
+  return <StatusHelp label="Unmatched" explanation="Unmatched. Uncleared in Weft. No bank transaction has been matched." />
 }
