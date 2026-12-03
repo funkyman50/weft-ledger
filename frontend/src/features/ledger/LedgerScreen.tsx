@@ -15,6 +15,7 @@ import {
   useCategories,
   usePayees,
   usePlaidStatus,
+  usePlaidSync,
   useScheduledTransactions,
 } from '../../api/hooks'
 import type { PayeeDefaultCategorySuggestion, PlaidStatus, Account } from '../../api/types'
@@ -27,7 +28,7 @@ import { FilterSelect } from '../../components/FilterSelect'
 import { Modal, ModalCornerProvider, ModalRecoveryNoticeProvider } from '../../components/Modal'
 import { money } from '../../lib/money'
 import type { MatchDialogMode } from './MatchDialog'
-import { PlaidConnectionWorkflow, PlaidSyncAction, RefreshBankDialog } from '../plaid/PlaidConnectionWorkflow'
+import { PlaidConnectionWorkflow, PlaidSyncAction, RefreshAllBanksDialog, RefreshBankDialog } from '../plaid/PlaidConnectionWorkflow'
 import { useLedgerPage } from './useLedgerPage'
 import { hasActiveLedgerFilters } from './ledgerFilters'
 import { resetInitializationIntroCooldown } from '../accounts/initializationOnboardingCooldown'
@@ -335,7 +336,7 @@ export function LedgerScreen() {
     accountId?: number
     action?: AccountDialogAction
   } | null>(null)
-  const [refreshAccount, setRefreshAccount] = useState<Account | null>(null)
+  const [refreshTarget, setRefreshTarget] = useState<Account | 'all' | null>(null)
   const [conversion, setConversion] = useState<{ accountId: number; open: boolean; outcomeUnknown: boolean } | null>(null)
   const [categoryDialogOpen, setCategoryDialogOpen] = useState(false)
   const [payeeDialogOpen, setPayeeDialogOpen] = useState(false)
@@ -652,7 +653,7 @@ export function LedgerScreen() {
       payeeDialogOpen,
       payeeRecoveryActive,
       exportDialogOpen,
-      refreshDialogOpen: refreshAccount !== null,
+      refreshDialogOpen: refreshTarget !== null,
       newTransactionChooserOpen,
       systemSettingsOpen,
       startingBalanceAccountId,
@@ -665,7 +666,7 @@ export function LedgerScreen() {
     isCurrentAccount, defaultSuggestionAdmission, systemSettingsBlocked, entryRecoveryBlocked, scheduleBlocked,
   } = workspace
   const emptyGroupFallbackRef = useRef<string | null>(null)
-  const groupFallbackBlocked = Boolean(hasRemainingWork() || entryRecoveryBlocked || scheduleBlocked || accountDialog || exportDialogOpen || refreshAccount || systemSettingsOpen || categoryDialogOpen || payeeDialogOpen)
+  const groupFallbackBlocked = Boolean(hasRemainingWork() || entryRecoveryBlocked || scheduleBlocked || accountDialog || exportDialogOpen || refreshTarget || systemSettingsOpen || categoryDialogOpen || payeeDialogOpen)
   useEffect(() => {
     if (groupName === null || scopeAccounts.length) { emptyGroupFallbackRef.current = null; return }
     if (emptyGroupFallbackRef.current === groupName || groupFallbackBlocked) return
@@ -920,7 +921,7 @@ export function LedgerScreen() {
   const onAccountAction = (account: Account, action: AccountMenuAction) => {
     if (action === 'export') { requestManagerEntry(() => setExportScope(account.id)); return }
     if (action === 'loan') { requestManagerEntry(() => setLoanDetails({ account, resolveAfter: false })); return }
-    if (action === 'refresh') { requestManagerEntry(() => setRefreshAccount(account)); return }
+    if (action === 'refresh') { requestManagerEntry(() => setRefreshTarget(account)); return }
     if (action === 'connect') { requestWorkspaceAction(() => setConversion({ accountId: account.id, open: true, outcomeUnknown: false })); return }
     requestWorkspaceAction(() => setAccountDialog({ mode: 'edit', accountId: account.id, action: action === 'edit' ? undefined : action }))
   }
@@ -928,6 +929,13 @@ export function LedgerScreen() {
     ? (accounts ?? []).find((account) => account.id === accountDialog.accountId)
     : undefined
   const hasPlaidConnections = (accounts ?? []).some((account) => account.plaid_connection !== null)
+  const canSyncPlaid = hasPlaidConnections || Boolean(plaidStatus?.bank_sync_paused)
+  const canRefreshAll = hasPlaidConnections && !plaidStatus?.bank_sync_paused
+  const plaidSync = usePlaidSync(showError)
+  const triggerPlaidSync = useCallback(() => { if (!plaidSync.isPending) plaidSync.mutate() }, [plaidSync])
+  const openExportAll = useCallback(() => requestManagerEntry(() => setExportScope('all')), [requestManagerEntry])
+  const openRefreshAll = useCallback(() => requestManagerEntry(() => setRefreshTarget('all')), [requestManagerEntry])
+  const openRefreshAccount = useCallback((account: Account) => requestManagerEntry(() => setRefreshTarget(account)), [requestManagerEntry])
   const beginManualTransaction = editor.beginManualTransaction
   const beginNewTransaction = useCallback((entryOrigin: 'transaction' | 'transfer') => {
     const existingDraft = editor.ledgerTransactions.find((row) => 'is_draft' in row)
@@ -995,7 +1003,13 @@ export function LedgerScreen() {
         onError={showNotice}
         health={connectionHealth}
         repairableAccountIds={repairableAccountIds}
+        canSyncPlaid={canSyncPlaid}
+        canRefreshAll={canRefreshAll}
+        plaidSyncPending={plaidSync.isPending}
         onAccountAction={onAccountAction}
+        onExportAll={openExportAll}
+        onSyncPlaid={triggerPlaidSync}
+        onRefreshAll={openRefreshAll}
       />
 
       <main className="bp-main">
@@ -1024,7 +1038,7 @@ export function LedgerScreen() {
             {selectedAccount && <span className="bp-label">{accountTypeLabel(selectedAccount.type)} account</span>}
           </div>}
           <div className="bp-top-actions">
-            <PlaidSyncAction hasConnections={hasPlaidConnections} status={plaidStatus} scopeAccountIds={scopeAccounts.map((account) => account.id)} onNotice={showError} />
+            <PlaidSyncAction hasConnections={hasPlaidConnections} status={plaidStatus} scopeAccountIds={scopeAccounts.map((account) => account.id)} currentAccount={selectedAccount} syncPending={plaidSync.isPending} onSync={triggerPlaidSync} onRefreshAll={openRefreshAll} onRefreshAccount={openRefreshAccount} />
           </div>
         </div>
 
@@ -1282,7 +1296,9 @@ export function LedgerScreen() {
       {categoryDialogOpen && <CategoryManagerDialog onClose={() => setCategoryDialogOpen(false)} />}
       {payeeDialogOpen && <PayeeManagerDialog initialPayeeId={payeeDialogSelection} accounts={accounts ?? []} onClose={() => setPayeeDialogOpen(false)} onInspectHistory={history.inspect} onRecoveryChange={setPayeeRecoveryActive} onPayeeReplaced={page.replacePayeeFilter} />}
       {exportScope !== null && <ExportDialog accounts={accounts ?? []} currentAccountId={exportScope} onClose={() => setExportScope(null)} />}
-      {refreshAccount && <RefreshBankDialog account={refreshAccount} accounts={accounts ?? []} status={plaidStatus} onClose={() => setRefreshAccount(null)} onNotice={showNotice} />}
+      {refreshTarget === 'all'
+        ? <RefreshAllBanksDialog accounts={accounts ?? []} status={plaidStatus} onClose={() => setRefreshTarget(null)} onNotice={showNotice} />
+        : refreshTarget && <RefreshBankDialog account={refreshTarget} accounts={accounts ?? []} status={plaidStatus} onClose={() => setRefreshTarget(null)} onNotice={showNotice} />}
       {newTransactionChooserOpen && <Modal size="sm" labelledBy="new-transaction-chooser-title" extraFocusSelector=".bp-filter-select-popover button:not(:disabled), .bp-filter-select-popover input:not(:disabled)" onRequestClose={() => setNewTransactionChooserOpen(false)}>
         <DialogHeader titleId="new-transaction-chooser-title" title={newEntryOrigin === 'transfer' ? 'New transfer' : 'New transaction'} subtitle={`Choose the account for this ${newEntryOrigin}.`} onClose={() => setNewTransactionChooserOpen(false)} />
         <div className="bp-dialog-body"><label className="bp-field">Account<FilterSelect ariaLabel="Transaction account" value={newTransactionAccountId === null ? '' : String(newTransactionAccountId)} options={newTransactionAccountOptions} searchable onChange={(value) => setNewTransactionAccountId(Number(value))} /></label></div>

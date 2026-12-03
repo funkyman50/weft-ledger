@@ -45,7 +45,13 @@ export function AccountRail({
   onError,
   health,
   repairableAccountIds,
+  canSyncPlaid,
+  canRefreshAll,
+  plaidSyncPending,
   onAccountAction,
+  onExportAll,
+  onSyncPlaid,
+  onRefreshAll,
 }: {
   showAccountIcons: boolean
   highlightBankDifferences: boolean
@@ -61,11 +67,20 @@ export function AccountRail({
   onError: (message: string) => void
   health: Map<number, ConnectionHealth>
   repairableAccountIds: Set<number>
+  canSyncPlaid: boolean
+  canRefreshAll: boolean
+  plaidSyncPending: boolean
   onAccountAction: (account: Account, action: AccountMenuAction) => void
+  onExportAll: () => void
+  onSyncPlaid: () => void
+  onRefreshAll: () => void
 }) {
   const [menu, setMenu] = useState<{ account: Account; left: number; top: number; trigger: HTMLButtonElement } | null>(null)
+  const [allMenu, setAllMenu] = useState<{ left: number; top: number; trigger: HTMLButtonElement } | null>(null)
   const menuAnchorRef = useRef<HTMLSpanElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
+  const allMenuAnchorRef = useRef<HTMLSpanElement>(null)
+  const allMenuRef = useRef<HTMLDivElement>(null)
   const groupItemRef = useRef<HTMLButtonElement>(null)
   const groupMenuRef = useRef<HTMLDivElement>(null)
   const [groupMenuOpen, setGroupMenuOpen] = useState(false)
@@ -75,14 +90,28 @@ export function AccountRail({
     const row = trigger.getBoundingClientRect()
     // Keyboard-opened context menus report no pointer position.
     const fromKeyboard = event.clientX === 0 && event.clientY === 0
+    setAllMenu(null)
     setGroupMenuOpen(false)
     setMenu({ account, left: fromKeyboard ? row.left + 24 : event.clientX, top: fromKeyboard ? row.bottom : event.clientY, trigger })
+  }, [])
+  const openAllMenu = useCallback((event: MouseEvent<HTMLButtonElement>) => {
+    event.preventDefault()
+    const trigger = event.currentTarget
+    const row = trigger.getBoundingClientRect()
+    const fromKeyboard = event.clientX === 0 && event.clientY === 0
+    setMenu(null)
+    setGroupMenuOpen(false)
+    setAllMenu({ left: fromKeyboard ? row.left + 24 : event.clientX, top: fromKeyboard ? row.bottom : event.clientY, trigger })
   }, [])
   const closeMenu = useCallback((restoreFocus: boolean) => {
     if (restoreFocus) menu?.trigger.focus()
     setGroupMenuOpen(false)
     setMenu(null)
   }, [menu])
+  const closeAllMenu = useCallback((restoreFocus: boolean) => {
+    if (restoreFocus) allMenu?.trigger.focus()
+    setAllMenu(null)
+  }, [allMenu])
   const choose = (action: AccountMenuAction) => {
     const { account } = menu!
     closeMenu(true)
@@ -159,7 +188,7 @@ export function AccountRail({
         <Button className="bp-system-settings-button" size="md" variant="quiet" iconOnly aria-label="System settings" onClick={(event) => onSystemSettings(event.currentTarget)}><Settings aria-hidden="true" /></Button>
       </div>
       <nav className="bp-account-list" aria-label="Accounts">
-        <button className={`bp-account bp-all-accounts${showAccountIcons ? '' : ' is-iconless'}${compact ? ' is-compact' : ''}${selectedAccountId === 'all' ? ' is-selected' : ''}`} type="button" title={compact ? 'Combined history' : undefined} onClick={() => onSelect('all')}>
+        <button className={`bp-account bp-all-accounts${showAccountIcons ? '' : ' is-iconless'}${compact ? ' is-compact' : ''}${selectedAccountId === 'all' ? ' is-selected' : ''}`} type="button" title={compact ? 'Combined history' : undefined} onClick={() => onSelect('all')} onContextMenu={openAllMenu}>
           {showAccountIcons && <span className="bp-account-icon"><img src="/all-accounts-piggy.png" alt="" draggable={false} /></span>}
           <span className="bp-account-copy">
             <strong>All Accounts</strong>
@@ -256,6 +285,14 @@ export function AccountRail({
         }}>
           {[null, ...groupNames].map((group) => <ActionMenuItem key={group ?? ''} role="menuitemradio" aria-checked={group === menuAccount.group_name} onClick={() => chooseGroup(group)}>{group ?? 'No group'}{group === menuAccount.group_name && <Check aria-hidden="true" />}</ActionMenuItem>)}
         </ActionMenu>}
+      </>}
+      {allMenu && <>
+        <span ref={allMenuAnchorRef} className="bp-context-anchor" style={{ left: allMenu.left, top: allMenu.top }} aria-hidden="true" />
+        <ActionMenu anchorRef={allMenuAnchorRef} menuRef={allMenuRef} width={196} aria-label="All Accounts actions" onDismiss={(reason) => closeAllMenu(reason !== 'outside')}>
+          <ActionMenuItem onClick={() => { closeAllMenu(true); onExportAll() }}>Export…</ActionMenuItem>
+          {canSyncPlaid && <ActionMenuItem disabled={plaidSyncPending} title={plaidSyncPending ? 'Plaid sync is already in progress.' : undefined} onClick={() => { closeAllMenu(true); onSyncPlaid() }}>{plaidSyncPending ? 'Syncing…' : 'Sync Plaid'}</ActionMenuItem>}
+          {canRefreshAll && <ActionMenuItem disabled={plaidSyncPending} title={plaidSyncPending ? 'Wait for Plaid sync to finish first.' : undefined} onClick={() => { closeAllMenu(true); onRefreshAll() }}>Refresh all banks…</ActionMenuItem>}
+        </ActionMenu>
       </>}
     </aside>
     </AccountMenuContext>

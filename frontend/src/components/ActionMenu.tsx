@@ -8,7 +8,7 @@ type MenuDismissal = 'escape' | 'tab' | 'outside'
 export function ActionMenu({ anchorRef, menuRef, width = 196, placement = 'vertical', align = 'start', relatedRefs = [], autoFocus = true, onDismiss, onKeyDown, children, className, ...props }: Omit<HTMLAttributes<HTMLDivElement>, 'onDismiss'> & {
   anchorRef: RefObject<HTMLElement | null>
   menuRef: RefObject<HTMLDivElement | null>
-  width?: number
+  width?: number | 'auto'
   placement?: 'vertical' | 'above' | 'side'
   align?: 'start' | 'end'
   relatedRefs?: RefObject<HTMLElement | null>[]

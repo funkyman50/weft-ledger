@@ -1,6 +1,6 @@
 import { appendAccountScope, type AccountScope } from '../lib/accountScope'
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { apiClient } from './client'
+import { ApiError, apiClient } from './client'
 import type { ComparisonRowEdits,
   Account,
   AccountLogo,
@@ -120,6 +120,23 @@ export function usePlaidStatus() {
     queryKey: ['plaid-status'],
     queryFn: () => apiClient.get<PlaidStatus>('/api/plaid/status'),
     refetchInterval: (query) => query.state.data?.initial_import_account_ids?.length ? 5_000 : 60_000,
+  })
+}
+
+export function usePlaidSync(onError: (message: string) => void) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationKey: ['plaid-sync'],
+    mutationFn: () => apiClient.providerCommand<PlaidStatus>('/api/plaid/sync'),
+    onSuccess: async (result) => {
+      queryClient.setQueryData<PlaidStatus>(['plaid-status'], result)
+      void queryClient.invalidateQueries({ queryKey: ['plaid-status'] })
+      await invalidateAccountAndTransactionQueries(queryClient)
+    },
+    onError: (error) => {
+      void queryClient.invalidateQueries({ queryKey: ['plaid-status'] })
+      onError(error instanceof ApiError ? error.message : 'Plaid sync failed.')
+    },
   })
 }
 

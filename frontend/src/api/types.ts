@@ -455,6 +455,17 @@ export interface PlaidConnectionFreshness {
   bank_failed_at: string | null
   synced_at: string | null
   health: 'ok' | 'failing' | 'needs_sign_in'
+  refresh_skip_reason: string | null
+}
+
+export interface PlaidRefreshItemResult {
+  institution: string
+  outcome: 'refreshed' | 'skipped' | 'failed' | 'unknown'
+  message: string | null
+}
+
+export interface PlaidRefreshAllResult {
+  items: PlaidRefreshItemResult[]
 }
 
 export interface PlaidStatus {

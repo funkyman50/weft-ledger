@@ -38,7 +38,7 @@ System settings opens from the rail gear. Its Display tab provides these browser
 ### Workspace header
 
 - The title row shows the ledger name. For a single account, a quiet pencil button, **Edit account**, follows the name and the account type label sits under it. All Accounts and groups show only the name.
-- The title row's right end holds the Plaid [sync times](account-workflows.md#sync-status-and-workspace-notices) followed by **Sync Plaid**.
+- The title row's right end holds the Plaid [sync times](account-workflows.md#sync-status-and-workspace-notices) followed by **Sync Plaid**; when connected accounts exist and bank activity is not paused after restore, a downward caret attached to **Sync Plaid** opens a compact menu with **Refresh all banks…**, plus **Refresh ‹institution›…** when viewing a single connected account.
 - Every ledger scope shows a view tab bar under the title, ending in the header line above the register. Its tabs are **Transactions**, **Calendar** and **Visualize**. Transactions is the only working view; Calendar and Visualize are disabled placeholders. **Export** sits at the tab bar's right end as a quiet action, because it acts on the open view.
 
 ### Layout, filters and totals

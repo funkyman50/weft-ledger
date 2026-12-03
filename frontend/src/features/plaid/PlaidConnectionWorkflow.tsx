@@ -1,13 +1,15 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { ChevronDown, Landmark, RefreshCw } from 'lucide-react'
 import { PlaidLinkLauncher, type PlaidLinkHandlers } from './PlaidLinkLauncher'
 import { ApiError, apiClient } from '../../api/client'
-import { invalidateAccountAndTransactionQueries } from '../../api/hooks'
+import { usePlaidSync } from '../../api/hooks'
+import { ActionMenu, ActionMenuItem } from '../../components/ActionMenu'
 import { Button } from '../../components/Button'
 import { DialogHeader } from '../../components/DialogHeader'
 import { FilterSelect } from '../../components/FilterSelect'
 import { Modal } from '../../components/Modal'
-import type { Account, AccountType, PlaidConnectionFreshness, PlaidStatus } from '../../api/types'
+import type { Account, AccountType, PlaidConnectionFreshness, PlaidRefreshAllResult, PlaidStatus } from '../../api/types'
 import { ACCOUNT_TYPES, accountTypeLabel } from '../accounts/accountTypes'
 import { recordDiagnostic, recordPlaidLinkExit } from '../../lib/diagnostics'
 
@@ -30,22 +32,6 @@ function localAccountType(plaidType: string, plaidSubtype: string): AccountType 
 interface PlaidConnectorProps {
   compact?: boolean
   onError: (message: string) => void
-}
-
-function usePlaidSync(onError: (message: string) => void) {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: () => apiClient.providerCommand<PlaidStatus>('/api/plaid/sync'),
-    onSuccess: async (result) => {
-      queryClient.setQueryData<PlaidStatus>(['plaid-status'], result)
-      void queryClient.invalidateQueries({ queryKey: ['plaid-status'] })
-      await invalidateAccountAndTransactionQueries(queryClient)
-    },
-    onError: (error) => {
-      void queryClient.invalidateQueries({ queryKey: ['plaid-status'] })
-      onError(error instanceof ApiError ? error.message : 'Plaid sync failed.')
-    },
-  })
 }
 
 export function PlaidConnectionWorkflow({ compact = false, onError }: PlaidConnectorProps) {
@@ -218,10 +204,40 @@ function SyncFreshness({ status, scopeAccountIds }: { status: PlaidStatus; scope
   )
 }
 
-export function PlaidSyncAction({ hasConnections, status, scopeAccountIds, onNotice }: { hasConnections: boolean; status?: PlaidStatus; scopeAccountIds: number[]; onNotice: (message: string) => void }) {
-  const sync = usePlaidSync(onNotice)
+export function PlaidSyncAction({ hasConnections, status, scopeAccountIds, currentAccount, syncPending, onSync, onRefreshAll, onRefreshAccount }: { hasConnections: boolean; status?: PlaidStatus; scopeAccountIds: number[]; currentAccount?: Account; syncPending: boolean; onSync: () => void; onRefreshAll: () => void; onRefreshAccount: (account: Account) => void }) {
+  const [menuOpen, setMenuOpen] = useState(false)
+  const menuAnchorRef = useRef<HTMLButtonElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const canRefreshAll = hasConnections && !status?.bank_sync_paused
+  useEffect(() => {
+    if (!canRefreshAll || syncPending) setMenuOpen(false)
+  }, [canRefreshAll, syncPending])
   if (!hasConnections && !status?.bank_sync_paused) return null
-  return <>{status?.bank_sync_paused ? <span className="bp-sync-time bp-sync-time--paused">Bank sync paused after restore — press Sync Plaid to resume.</span> : status ? <SyncFreshness status={status} scopeAccountIds={scopeAccountIds} /> : <span className="bp-sync-time">Not synced yet</span>}<Button size="md" variant="primary" disabled={sync.isPending} onClick={() => sync.mutate()}>{sync.isPending ? 'Syncing…' : 'Sync Plaid'}</Button></>
+  const open = menuOpen && canRefreshAll && !syncPending
+  const closeMenu = (restoreFocus: boolean) => {
+    setMenuOpen(false)
+    if (restoreFocus) menuAnchorRef.current?.focus()
+  }
+  const currentBankAccount = currentAccount?.plaid_connection ? currentAccount : undefined
+  const syncButton = <Button size="md" variant="primary" disabled={syncPending} onClick={() => { setMenuOpen(false); onSync() }}>{syncPending ? 'Syncing…' : 'Sync Plaid'}</Button>
+  return <>
+    {status?.bank_sync_paused ? <span className="bp-sync-time bp-sync-time--paused">Bank sync paused after restore — press Sync Plaid to resume.</span> : status ? <SyncFreshness status={status} scopeAccountIds={scopeAccountIds} /> : <span className="bp-sync-time">Not synced yet</span>}
+    {canRefreshAll ? (
+      <div className="bp-split-button">
+        {syncButton}
+        <Button ref={menuAnchorRef} size="md" variant="primary" iconOnly aria-label="More Plaid actions" aria-haspopup="menu" aria-expanded={open} disabled={syncPending} onClick={() => setMenuOpen((current) => !current)}><ChevronDown aria-hidden="true" /></Button>
+      </div>
+    ) : syncButton}
+    {open && (
+      <ActionMenu className="bp-compact-menu" anchorRef={menuAnchorRef} menuRef={menuRef} width="auto" align="end" aria-label="Plaid sync actions" onDismiss={(reason) => closeMenu(reason === 'escape')}>
+        <ActionMenuItem onClick={() => { closeMenu(true); onRefreshAll() }}><RefreshCw aria-hidden="true" />Refresh all banks…</ActionMenuItem>
+        {currentBankAccount && <>
+          <div role="separator" />
+          <ActionMenuItem onClick={() => { closeMenu(true); onRefreshAccount(currentBankAccount) }}><Landmark aria-hidden="true" />Refresh {currentBankAccount.plaid_connection!.institution}…</ActionMenuItem>
+        </>}
+      </ActionMenu>
+    )}
+  </>
 }
 
 export function RefreshBankDialog({ account, accounts, status, onClose, onNotice }: { account: Account; accounts: Account[]; status?: PlaidStatus; onClose: () => void; onNotice: (message: string) => void }) {
@@ -242,5 +258,96 @@ export function RefreshBankDialog({ account, accounts, status, onClose, onNotice
     <DialogHeader titleId="plaid-refresh-title" title={`Refresh ${institution} from the bank?`} subtitle={`Updates ${names.join(', ')}.`} closeDisabled={refresh.isPending} onClose={onClose} />
     <div className="bp-dialog-body"><p className="bp-dialog-copy">Plaid contacts the bank now instead of waiting for its regular update. Refresh may count toward your Plaid plan's usage. Weft syncs again about 2 and 6 minutes later.</p></div>
     <div className="bp-dialog-footer"><Button size="lg" disabled={refresh.isPending} onClick={onClose}>Cancel</Button><Button size="lg" variant="primary" busy={refresh.isPending} disabled={refresh.isPending} onClick={() => { if (sent.current) return; sent.current = true; refresh.mutate() }}>{refresh.isPending ? 'Refreshing…' : 'Refresh'}</Button></div>
+  </Modal>
+}
+
+export function RefreshAllBanksDialog({ accounts, status, onClose, onNotice }: { accounts: Account[]; status?: PlaidStatus; onClose: () => void; onNotice: (message: string, tone?: 'neutral' | 'warning' | 'error') => void }) {
+  const queryClient = useQueryClient()
+  // Each confirmation may be billed per bank, so it sends at most one request even on a fast double click.
+  const sent = useRef(false)
+  const connections = status?.connections ?? []
+  const eligible = connections.filter((connection) => connection.refresh_skip_reason === null)
+  const skipped = connections.filter((connection) => connection.refresh_skip_reason !== null)
+  const namesFor = (accountIds: number[]) => accountIds.map((id) => accounts.find((account) => account.id === id)?.name).filter(Boolean).join(', ')
+  const refresh = useMutation({
+    mutationFn: () => apiClient.providerCommand<PlaidRefreshAllResult>('/api/plaid/refresh'),
+    onSettled: () => { void queryClient.invalidateQueries({ queryKey: ['plaid-status'] }) },
+    onSuccess: (result) => {
+      const refreshed = result.items.filter((item) => item.outcome === 'refreshed')
+      const skippedItems = result.items.filter((item) => item.outcome === 'skipped')
+      const failedItems = result.items.filter((item) => item.outcome === 'failed')
+      const unknownItems = result.items.filter((item) => item.outcome === 'unknown')
+      if (refreshed.length > 0) {
+        const refreshedLabel = refreshed.length === 1 ? refreshed[0].institution : `${refreshed.length} banks`
+        const skippedNote = skippedItems.length ? ` Skipped ${skippedItems.map((item) => item.institution).join(', ')}.` : ''
+        onNotice(`Plaid is checking ${refreshedLabel} now.${skippedNote} Weft will sync again in about 2 and 6 minutes.`, 'neutral')
+      } else if (skippedItems.length > 0 && failedItems.length === 0 && unknownItems.length === 0) {
+        onNotice('No banks were refreshed because all connected banks need attention first.', 'warning')
+      } else {
+        if (unknownItems.length > 0) {
+          onNotice('Weft will sync again in about 2 and 6 minutes.', 'neutral')
+        }
+        if (skippedItems.length > 0) {
+          onNotice(`Skipped ${skippedItems.map((item) => item.institution).join(', ')}.`, 'neutral')
+        }
+      }
+      for (const item of failedItems) if (item.message) onNotice(item.message, 'error')
+      for (const item of unknownItems) if (item.message) onNotice(item.message, 'warning')
+      onClose()
+    },
+    // Without a Weft answer one or more refreshes may still have reached Plaid and counted toward usage.
+    onError: (error) => {
+      if (error instanceof ApiError && error.status < 500) {
+        onNotice(error.message, 'error')
+      } else {
+        onNotice("Weft lost the answer to this refresh. One or more banks may still have been refreshed and counted toward your plan's usage, so wait for the next sync instead of trying again.", 'warning')
+      }
+      onClose()
+    },
+  })
+  const subtitle = !status
+    ? 'Loading bank connection status…'
+    : connections.length === 0
+      ? 'No connected banks found.'
+      : eligible.length > 0
+        ? `Plaid will contact ${eligible.length} ${eligible.length === 1 ? 'bank' : 'banks'} now.`
+        : 'All connected banks need attention before refreshing.'
+  return <Modal size="sm" role="alertdialog" labelledBy="plaid-refresh-all-title" onRequestClose={() => { if (!refresh.isPending) onClose() }}>
+    <DialogHeader titleId="plaid-refresh-all-title" title="Refresh all banks?" subtitle={subtitle} closeDisabled={refresh.isPending} onClose={onClose} />
+    <div className="bp-dialog-body">
+      {!status ? (
+        <p className="bp-dialog-copy">Wait for bank connection status to load before refreshing.</p>
+      ) : (
+        <>
+          {eligible.length > 0 && (
+            <div className="bp-list bp-list--scroll">
+              {eligible.map((connection) => (
+                <div className="bp-list-row bp-refresh-item" key={connection.account_ids.join(',')}>
+                  <strong>{connection.institution}</strong>
+                  <small>{namesFor(connection.account_ids)} · Bank to Plaid sync {syncTime(connection.bank_updated_at)}</small>
+                </div>
+              ))}
+            </div>
+          )}
+          {skipped.length > 0 && (
+            <div className="bp-callout bp-callout--warning">
+              <strong>Skipping {skipped.length === 1 ? skipped[0].institution : `${skipped.length} banks`}</strong>
+              {skipped.map((connection) => (
+                <p key={connection.account_ids.join(',')}>{connection.institution} ({namesFor(connection.account_ids)}): {connection.refresh_skip_reason}</p>
+              ))}
+            </div>
+          )}
+          {eligible.length > 0 && (
+            <p className="bp-dialog-copy">Plaid contacts each bank now instead of waiting for its regular update. Each bank refresh may count toward your Plaid plan's usage. Weft syncs again about 2 and 6 minutes later.</p>
+          )}
+        </>
+      )}
+    </div>
+    <div className="bp-dialog-footer">
+      <Button size="lg" disabled={refresh.isPending} onClick={onClose}>Cancel</Button>
+      <Button size="lg" variant="primary" busy={refresh.isPending} disabled={refresh.isPending || !status || eligible.length === 0} onClick={() => { if (sent.current) return; sent.current = true; refresh.mutate() }}>
+        {refresh.isPending ? 'Refreshing…' : eligible.length > 0 ? `Refresh ${eligible.length} ${eligible.length === 1 ? 'bank' : 'banks'}` : 'Refresh all'}
+      </Button>
+    </div>
   </Modal>
 }

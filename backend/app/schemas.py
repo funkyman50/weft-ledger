@@ -1201,6 +1201,17 @@ class PlaidConnectionFreshness(BaseModel):
     bank_failed_at: datetime | None = None
     synced_at: datetime | None = None
     health: Literal["ok", "failing", "needs_sign_in"]
+    refresh_skip_reason: str | None = None
+
+
+class PlaidRefreshItemResult(BaseModel):
+    institution: str
+    outcome: Literal["refreshed", "skipped", "failed", "unknown"]
+    message: str | None = None
+
+
+class PlaidRefreshAllOut(BaseModel):
+    items: list[PlaidRefreshItemResult]
 
 
 class PlaidSyncIssue(BaseModel):

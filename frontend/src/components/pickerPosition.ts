@@ -27,11 +27,11 @@ export function usePickerPosition(
   open: boolean,
   triggerRef: RefObject<HTMLElement | null>,
   popupRef: RefObject<HTMLElement | null>,
-  width: number,
+  width: number | 'auto',
   placement: 'vertical' | 'above' | 'attached' | 'side' = 'vertical',
   align: 'start' | 'end' = 'start',
 ) {
-  const [position, setPosition] = useState<PickerPosition>({ left: 0, top: 0, width, maxHeight: 0 })
+  const [position, setPosition] = useState<PickerPosition>({ left: 0, top: 0, width: width === 'auto' ? 0 : width, maxHeight: 0 })
 
   useLayoutEffect(() => {
     const trigger = triggerRef.current
@@ -43,7 +43,19 @@ export function usePickerPosition(
       const rect = trigger.getBoundingClientRect()
       const viewport = viewportBounds()
       const availableWidth = Math.max(0, viewport.right - viewport.left - edgeMargin * 2)
-      const resolvedWidth = Math.min(Math.max(width, rect.width), availableWidth)
+
+      const previous = popup.style.cssText
+      const scrollPositions = [popup, ...Array.from(popup.children).filter((child): child is HTMLElement => child instanceof HTMLElement)]
+        .filter((element) => element.scrollHeight > element.clientHeight || element.scrollWidth > element.clientWidth)
+        .map((element) => ({ element, left: element.scrollLeft, top: element.scrollTop }))
+      let resolvedWidth: number
+      if (width === 'auto') {
+        popup.style.width = 'max-content'
+        popup.style.maxWidth = `${availableWidth}px`
+        resolvedWidth = Math.min(Math.max(Math.ceil(popup.getBoundingClientRect().width), rect.width), availableWidth)
+      } else {
+        resolvedWidth = Math.min(Math.max(width, rect.width), availableWidth)
+      }
       const anchorLeft = Math.max(viewport.left + edgeMargin, Math.min(align === 'end' ? rect.right - resolvedWidth : rect.left, viewport.right - edgeMargin))
       const anchorTop = Math.max(viewport.top + edgeMargin, Math.min(rect.top, viewport.bottom - edgeMargin))
       const anchorBottom = Math.max(viewport.top + edgeMargin, Math.min(rect.bottom, viewport.bottom - edgeMargin))
@@ -52,10 +64,6 @@ export function usePickerPosition(
         : rect.left - triggerGap - resolvedWidth
       const left = Math.max(viewport.left + edgeMargin, Math.min(placement === 'side' ? sideLeft : anchorLeft, viewport.right - edgeMargin - resolvedWidth))
 
-      const previous = popup.style.cssText
-      const scrollPositions = [popup, ...Array.from(popup.children).filter((child): child is HTMLElement => child instanceof HTMLElement)]
-        .filter((element) => element.scrollHeight > element.clientHeight || element.scrollWidth > element.clientWidth)
-        .map((element) => ({ element, left: element.scrollLeft, top: element.scrollTop }))
       popup.style.left = `${left}px`
       popup.style.top = `${viewport.top + edgeMargin}px`
       popup.style.bottom = 'auto'

@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.db import read_snapshot
 from app.routers.deps import get_command_db, get_db
-from app.schemas import AccountCreate, LinkTokenOut, PlaidExchangeOut, PlaidStatus
+from app.schemas import AccountCreate, LinkTokenOut, PlaidExchangeOut, PlaidRefreshAllOut, PlaidStatus
 from app.services import account_conversion, backup_state, commands, plaid_settings, plaid_sync
 from app.services.plaid_client import PlaidClient
 from app.services.plaid_sync import status as sync_status
@@ -41,6 +41,15 @@ def refresh_bank(account_id: int, request: Request, db: Session = Depends(get_co
         institution = plaid_sync.refresh_item(db, account_id, lambda: _client(request, db), request.app.state.settings.secret)
         request.app.state.plaid_sync_jobs.schedule_refresh_followups()
     return {"message": f"Plaid is checking {institution} now. Weft will sync again in about 2 and 6 minutes."}
+
+
+@router.post("/refresh", response_model=PlaidRefreshAllOut)
+def refresh_all_banks(request: Request, db: Session = Depends(get_command_db)) -> dict:
+    with commands.page_operation(db, request.app.state.ledger_history, label="Bank refresh requested."):
+        items = plaid_sync.refresh_all_items(db, lambda: _client(request, db), request.app.state.settings.secret)
+        if any(item["outcome"] in {"refreshed", "unknown"} for item in items):
+            request.app.state.plaid_sync_jobs.schedule_refresh_followups()
+    return {"items": items}
 
 
 class ExchangeRequest(BaseModel):

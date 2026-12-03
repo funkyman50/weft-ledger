@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 
+from plaid.exceptions import ApiException
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
@@ -89,13 +90,43 @@ def sync_state(db: Session) -> PlaidSyncState:
     return state
 
 
-def status(db: Session) -> dict:
-    state = sync_state(db)
+_REFRESH_SKIP_REASONS = (
+    ("login_required", "Needs sign-in. Use Repair connection."),
+    ("missing_account", "Missing bank account access. Use Repair connection."),
+    ("local_custody", "Stored bank token cannot be read."),
+)
+
+
+def _presented_issues(db: Session, state: PlaidSyncState) -> list[dict]:
     errors = []
     for stored in state.errors or []:
         issue = _present_issue(db, stored)
         if issue is not None:
             errors.append(issue)
+    return errors
+
+
+def _linked_items(db: Session) -> list[tuple[PlaidItem, list[int]]]:
+    links = db.execute(select(PlaidAccountLink.plaid_item_id, PlaidAccountLink.account_id)).all()
+    result = []
+    for item in db.scalars(select(PlaidItem).order_by(PlaidItem.id)).all():
+        account_ids = sorted(account_id for item_id, account_id in links if item_id == item.id)
+        if account_ids:
+            result.append((item, account_ids))
+    return result
+
+
+def _refresh_skip_reason(issues: list[dict], account_ids: list[int]) -> str | None:
+    account_set = set(account_ids)
+    for kind, reason in _REFRESH_SKIP_REASONS:
+        if any(issue["kind"] == kind and account_set.intersection(issue["account_ids"]) for issue in issues):
+            return reason
+    return None
+
+
+def status(db: Session) -> dict:
+    state = sync_state(db)
+    errors = _presented_issues(db, state)
     return {
         "last_sync": state.last_sync,
         "schedule_revision": state.schedule_revision,
@@ -104,17 +135,19 @@ def status(db: Session) -> dict:
         "suggested": state.suggested,
         "queued": state.queued,
         "errors": errors,
-        "connections": connections(db, {account_id for issue in errors if issue["kind"] == "login_required" for account_id in issue["account_ids"]}),
+        "connections": connections(db, errors),
     }
 
 
-def connections(db: Session, sign_in_account_ids: set[int]) -> list[dict]:
-    links = db.execute(select(PlaidAccountLink.plaid_item_id, PlaidAccountLink.account_id)).all()
+def connections(db: Session, issues: list[dict]) -> list[dict]:
+    sign_in_account_ids = {
+        account_id
+        for issue in issues
+        if issue["kind"] == "login_required"
+        for account_id in issue["account_ids"]
+    }
     result = []
-    for item in db.scalars(select(PlaidItem).order_by(PlaidItem.id)).all():
-        account_ids = sorted(account_id for item_id, account_id in links if item_id == item.id)
-        if not account_ids:
-            continue
+    for item, account_ids in _linked_items(db):
         if sign_in_account_ids.intersection(account_ids):
             health = "needs_sign_in"
         elif item.bank_failed_at is not None and (item.bank_updated_at is None or item.bank_failed_at > item.bank_updated_at):
@@ -128,6 +161,7 @@ def connections(db: Session, sign_in_account_ids: set[int]) -> list[dict]:
             "bank_failed_at": item.bank_failed_at,
             "synced_at": item.synced_at,
             "health": health,
+            "refresh_skip_reason": _refresh_skip_reason(issues, account_ids),
         })
     return result
 
@@ -139,15 +173,15 @@ def _store_bank_status(db: Session, snapshot: "_SyncItem", updated_at: datetime 
     db.commit()
 
 
-def refresh_item(db: Session, account_id: int, client_factory: Callable[[], PlaidClient], secret: str) -> str:
-    link = db.scalar(select(PlaidAccountLink).where(PlaidAccountLink.account_id == account_id))
-    if link is None:
-        raise AppError("plaid_account_not_connected", "This account is not connected to a bank.", 409)
-    item = db.get(PlaidItem, link.plaid_item_id)
-    account_ids = sorted(db.scalars(select(PlaidAccountLink.account_id).where(PlaidAccountLink.plaid_item_id == item.id)).all())
-    institution = item.institution
-    client = client_factory()
-    token = decrypt_access_token(secret, item.access_token_enc)
+def _call_refresh(
+    db: Session,
+    client: PlaidClient,
+    institution: str,
+    access_token_enc: str,
+    account_ids: list[int],
+    secret: str,
+) -> None:
+    token = decrypt_access_token(secret, access_token_enc)
     db.rollback()
     try:
         client.transactions_refresh(token)
@@ -155,7 +189,7 @@ def refresh_item(db: Session, account_id: int, client_factory: Callable[[], Plai
         if error.code == "plaid_timeout":
             raise AppError("plaid_refresh_unknown", f"{institution}: Plaid did not answer in time. The refresh may still have reached Plaid and been billed, so wait for the next sync instead of trying again.", 504) from error
         raise
-    except Exception as error:
+    except ApiException as error:
         code = plaid_error_code(error)
         kind = plaid_error_kind(error)
         if code in {"INVALID_PRODUCT", "UNAUTHORIZED_ROUTE_ACCESS"}:
@@ -172,7 +206,53 @@ def refresh_item(db: Session, account_id: int, client_factory: Callable[[], Plai
         if kind == "temporary" or code == "PRODUCT_NOT_READY":
             raise AppError("plaid_refresh_temporary", f"{institution}: Plaid could not refresh this bank right now. Try again later.", 503) from error
         raise AppError("plaid_refresh_failed", f"{institution}: Plaid could not refresh this bank connection.", 502) from error
+    except Exception as error:
+        raise AppError("plaid_refresh_unknown", f"{institution}: Weft lost the answer to this refresh. It may still have reached Plaid and counted toward your plan's usage, so wait for the next sync instead of trying again.", 504) from error
+
+
+def refresh_item(db: Session, account_id: int, client_factory: Callable[[], PlaidClient], secret: str) -> str:
+    link = db.scalar(select(PlaidAccountLink).where(PlaidAccountLink.account_id == account_id))
+    if link is None:
+        raise AppError("plaid_account_not_connected", "This account is not connected to a bank.", 409)
+    item = db.get(PlaidItem, link.plaid_item_id)
+    account_ids = sorted(db.scalars(select(PlaidAccountLink.account_id).where(PlaidAccountLink.plaid_item_id == item.id)).all())
+    institution, access_token_enc = item.institution, item.access_token_enc
+    client = client_factory()
+    _call_refresh(db, client, institution, access_token_enc, account_ids, secret)
     return institution
+
+
+def refresh_all_items(db: Session, client_factory: Callable[[], PlaidClient], secret: str) -> list[dict]:
+    issues = _presented_issues(db, sync_state(db))
+    targets = [
+        (item.institution, item.access_token_enc, account_ids, _refresh_skip_reason(issues, account_ids))
+        for item, account_ids in _linked_items(db)
+    ]
+    if not targets:
+        raise AppError("plaid_no_connections", "No accounts are connected to a bank.", 409)
+    client = client_factory()
+    db.rollback()
+    results: list[dict] = []
+    for institution, access_token_enc, account_ids, skip_reason in targets:
+        if skip_reason is not None:
+            results.append({"institution": institution, "outcome": "skipped"})
+            continue
+        try:
+            _call_refresh(db, client, institution, access_token_enc, account_ids, secret)
+        except AppError as error:
+            if error.code == "plaid_refresh_not_enabled":
+                raise
+            if error.code == "plaid_refresh_unknown":
+                results.append({"institution": institution, "outcome": "unknown", "message": error.message})
+            elif error.code.startswith("plaid_refresh_"):
+                results.append({"institution": institution, "outcome": "failed", "message": error.message})
+            elif error.code == "plaid_local_token_unreadable":
+                results.append({"institution": institution, "outcome": "failed", "message": f"{institution}: {error.message}"})
+            else:
+                raise
+        else:
+            results.append({"institution": institution, "outcome": "refreshed"})
+    return results
 
 
 _ISSUE_MESSAGES = {
