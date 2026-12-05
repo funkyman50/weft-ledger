@@ -92,14 +92,14 @@ function DestinationSelect({
   onChange,
 }: {
   destinationId: number | null | undefined
-  options: Array<{ id: number; label: string }>
+  options: Array<{ id: number; label: string; matchLabel?: string }>
   pending: boolean
   onChange: (value: number | null | undefined) => void
 }) {
   const value = destinationId === undefined ? '' : destinationId === null ? '__uncategorized__' : String(destinationId)
   return <FilterSelect ariaLabel="Destination category" searchable autoFocus={false} value={value} disabled={pending} options={[
     { value: '', label: 'Choose a destination' },
-    ...options.map((option) => ({ value: String(option.id), label: option.label })),
+    ...options.map((option) => ({ value: String(option.id), label: option.label, matchLabel: option.matchLabel })),
     { value: '__uncategorized__', label: 'Uncategorized' },
   ]} onChange={(selected) => {
     if (selected === '') onChange(undefined)

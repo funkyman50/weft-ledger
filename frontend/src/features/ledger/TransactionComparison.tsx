@@ -94,7 +94,7 @@ export function ComparisonMetadataField({ field, label, value, payees, categorie
   if (field === 'memo') return <input className="bp-control bp-control--sm" aria-label={label} placeholder="Add memo" disabled={disabled} value={String(value ?? '')} onChange={(event) => onChange({ memo: event.target.value })} onKeyDown={(event) => { if (event.key === 'Enter') event.preventDefault() }} />
   const options = field === 'payee_id'
     ? payees.filter((payee) => payee.kind === 'ordinary' || payee.kind === 'myself' || payee.id === value).map((payee) => ({ value: String(payee.id), label: payee.name, disabled: payee.kind !== 'ordinary' && payee.kind !== 'myself' }))
-    : [{ value: '', label: 'No category' }, ...categories.flatMap((parent) => parent.children.map((child) => ({ value: String(child.id), label: `${parent.name}: ${child.name}`, disabled: parent.archived || child.archived }))) ]
+    : [{ value: '', label: 'No category' }, ...categories.flatMap((parent) => parent.children.map((child) => ({ value: String(child.id), label: `${parent.name}: ${child.name}`, matchLabel: child.name, disabled: parent.archived || child.archived }))) ]
   return <FilterSelect ariaLabel={label} searchable autoFocus={false} disabled={disabled} value={value === null ? '' : String(value)} options={options} onChange={(selected) => {
     if (field === 'payee_id') { if (selected) onChange({ payee_id: Number(selected) }) }
     else onChange({ category_id: selected ? Number(selected) : null })

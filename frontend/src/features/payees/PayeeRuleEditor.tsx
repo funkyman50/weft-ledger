@@ -155,19 +155,19 @@ export function PayeeRuleEditor({
   disabled: boolean
   onChange: (draft: PayeeRuleDraft) => void
 }) {
-  const categoryOptions = [
+  const categoryOptions: Array<{ value: string; label: string; matchLabel?: string }> = [
     { value: '', label: 'Payee default' },
     ...categories
       .filter((parent) => !parent.archived)
       .flatMap((parent) =>
         parent.children
           .filter((category) => !category.archived)
-          .map((category) => ({ value: String(category.id), label: `${parent.name}: ${category.name}` })),
+          .map((category) => ({ value: String(category.id), label: `${parent.name}: ${category.name}`, matchLabel: category.name })),
       ),
   ]
   const chosen = categoryResult(categories, draft.category_id)
   if (draft.category_id !== null && chosen.archived)
-    categoryOptions.push({ value: String(draft.category_id), label: `${chosen.label} (unavailable)` })
+    categoryOptions.push({ value: String(draft.category_id), label: `${chosen.label} (unavailable)`, matchLabel: chosen.childName })
   const rows: Row[] = [
     ...(draft.account_id !== null ? [{ kind: 'account' as const }] : []),
     ...draft.text_conditions.map((_, index) => ({ kind: 'text' as const, index })),

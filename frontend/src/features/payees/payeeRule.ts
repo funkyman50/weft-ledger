@@ -23,6 +23,7 @@ export function categoryResult(categories: CategoryTree[], id: number | null) {
   const category = parent?.children.find((item) => item.id === id)
   return {
     label: category && parent ? `${parent.name}: ${category.name}` : 'Uncategorized',
+    childName: category?.name,
     archived: Boolean(parent?.archived || category?.archived),
   }
 }

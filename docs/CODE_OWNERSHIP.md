@@ -31,7 +31,7 @@ This map names the owner of each responsibility in the source. Read the entries 
 - `frontend/src/components/Switch.tsx` and `HelpTooltip.tsx` own shared native switches and noninteractive help presentation.
 - `frontend/src/features/ledger/LedgerBulkControls.tsx` owns the shared bulk shell and Payee/Category/Memo fields; toolbar owners retain staging and command policy.
 - `frontend/src/features/ledger/ledgerSelection.ts` owns pure selection and gesture calculations; each register retains admission, anchors and navigation.
-- `frontend/src/lib/search.ts` owns trimmed case-insensitive substring matching; callers retain searched labels and option eligibility.
+- `frontend/src/lib/search.ts` owns trimmed case-insensitive substring matching and default search-match ranking; callers retain searched labels and option eligibility.
 - `frontend/src/components/FilterSelect.tsx` owns shared select composition, searchable active-option highlighting and native option focus.
 - `frontend/src/components/pickerPosition.ts` owns shared viewport-aware vertical popup and side-flyout placement.
 - `frontend/src/components/DeferredDialog.tsx` owns loading, contained import failure and cancellation for management dialogs and match, pending and transfer review views. Feature dialogs retain drafts and close decisions.

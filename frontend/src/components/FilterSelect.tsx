@@ -11,11 +11,12 @@ import { createPortal } from 'react-dom'
 import { ChevronDown, Search } from 'lucide-react'
 import { usePickerPosition } from './pickerPosition'
 import { isComposingKey } from '../lib/keyboard'
-import { matchesSearch, searchQuery } from '../lib/search'
+import { bestSearchMatchIndex, matchesSearch, searchQuery } from '../lib/search'
 
 export interface FilterSelectOption {
   value: string
   label: string
+  matchLabel?: string
   disabled?: boolean
 }
 
@@ -57,8 +58,8 @@ export function FilterSelect({
   const openingFocusRef = useRef({ searchable, selectedIndex: 0 })
   const position = usePickerPosition(open, triggerRef, popupRef, popupWidth)
   const selected = options.find((option) => option.value === value) ?? options[0]
+  const normalized = searchQuery(query)
   const visibleOptions = useMemo(() => {
-    const normalized = searchQuery(query)
     const matches = normalized
       ? options.filter((option) => matchesSearch(option.label, normalized))
       : options
@@ -66,10 +67,13 @@ export function FilterSelect({
       return [{ value: query.trim(), label: `Use “${query.trim()}”` }, ...matches]
     }
     return matches
-  }, [allowCreate, options, query])
-  const firstEnabledIndex = visibleOptions.findIndex((option) => !option.disabled)
+  }, [allowCreate, normalized, options, query])
+  const hasPriorityMatch = normalized !== '' && visibleOptions.some((option) => option.matchLabel !== undefined)
+  const defaultActiveIndex = hasPriorityMatch
+    ? bestSearchMatchIndex(visibleOptions, normalized, (option) => option.matchLabel ?? option.label, (option) => !option.disabled)
+    : visibleOptions.findIndex((option) => !option.disabled)
   const highlightedIndex = visibleOptions.findIndex((option) => option.value === highlighted && !option.disabled)
-  const activeIndex = highlightedIndex >= 0 ? highlightedIndex : firstEnabledIndex
+  const activeIndex = highlightedIndex >= 0 ? highlightedIndex : defaultActiveIndex
 
   if (!open) {
     openingFocusRef.current = {
@@ -171,6 +175,11 @@ export function FilterSelect({
     })
     return () => document.removeEventListener('pointerdown', handleOutside, true)
   }, [open])
+
+  useEffect(() => {
+    if (!open || !searchable || !normalized || activeIndex < 0) return
+    optionRefs.current[activeIndex]?.scrollIntoView({ block: 'nearest' })
+  }, [activeIndex, normalized, open, searchable])
 
   return <>
     <button

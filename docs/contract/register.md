@@ -139,7 +139,7 @@ The ledger supports keyboard-only entry from Date through Amount.
 - Payee and Category results apply search and eligibility filters to the assigned value too; do not pin a nonmatching assignment in the results. The trigger retains the assignment until another option is selected. Clearing search restores it to the list only if it remains eligible and listed; archived or fallback-only assignments remain on the trigger.
 - Payee and Category search keep text focus while Up/Down move a visibly active result in the existing display order.
 - Picker options mark the assigned value with a checkmark and normal text. The active keyboard candidate uses a blue background and bold text without an outline. An option in both states combines the checkmark with that highlight. Hover uses a lighter treatment and does not change the keyboard candidate.
-- Typing a nonblank query activates the first match, Down from no active result starts at the first and Up at the last, and navigation does not wrap.
+- Typing a nonblank query activates the first match in other pickers and the [prioritized subcategory match](categories-and-payees.md#search-consistency) in Category pickers; Down from no active result starts at the first and Up at the last, and navigation does not wrap.
 - In a transaction, schedule or split allocation picker, Enter selects an active result, closes the popup and advances to the next rendered editable cell in the same row. Enter with no active result stays in search.
 - Left/Right retain text-caret behavior.
 - Opening with no typed query, including the automatic transfer-category search, activates no result.

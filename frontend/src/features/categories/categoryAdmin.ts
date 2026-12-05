@@ -10,6 +10,7 @@ export interface CategoryBranch {
 export interface DestinationOption {
   id: number
   label: string
+  matchLabel?: string
 }
 
 const collator = new Intl.Collator('en', { sensitivity: 'base' })
@@ -55,7 +56,7 @@ export function deleteDestinations(categories: CategoryTree[], source: Category)
     .filter((parent) => !parent.archived && (source.parent_id !== null || parent.id !== source.id))
     .flatMap((parent) => activeThenArchived(parent.children)
       .filter((child) => !child.archived && child.id !== source.id)
-      .map((child) => ({ id: child.id, label: `${parent.name}: ${child.name}` })))
+      .map((child) => ({ id: child.id, label: `${parent.name}: ${child.name}`, matchLabel: child.name })))
 }
 
 export function moveDestinations(categories: CategoryTree[], source: Category): DestinationOption[] {

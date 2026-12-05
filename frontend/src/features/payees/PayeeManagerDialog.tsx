@@ -93,7 +93,7 @@ export function PayeeManagerDialog({
   const matchCount = m.previewEnabled && m.preview.data ? m.preview.data.counts.matching : null
   const trace = rulesMode && m.traceTransactionId !== null ? m.trace.data : undefined
   const categoryOptions = m.categories.flatMap((parent) =>
-    parent.children.map((child) => ({ value: String(child.id), label: `${parent.name}: ${child.name}` })),
+    parent.children.map((child) => ({ value: String(child.id), label: `${parent.name}: ${child.name}`, matchLabel: child.name })),
   )
   const historyControls = (
     <div className="bp-payee-history-controls">
@@ -428,6 +428,7 @@ export function PayeeManagerDialog({
                                   .map((child) => ({
                                     value: String(child.id),
                                     label: `${parent.name}: ${child.name}${parent.archived || child.archived ? ' (unavailable)' : ''}`,
+                                    matchLabel: child.name,
                                   })),
                               ),
                           ]}

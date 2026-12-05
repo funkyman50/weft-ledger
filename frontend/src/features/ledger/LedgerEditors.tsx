@@ -19,7 +19,7 @@ import { Modal } from '../../components/Modal'
 import { DialogHeader } from '../../components/DialogHeader'
 import { isComposingKey } from '../../lib/keyboard'
 import type { EntryIssue } from './useLedgerEditor'
-import { matchesSearch, searchQuery } from '../../lib/search'
+import { bestSearchMatchIndex, matchesSearch, searchQuery } from '../../lib/search'
 
 export function LedgerEditorActions({ noun, isNew, disabled, unchanged, onSave, onCancel }: {
   noun: 'transaction' | 'schedule'
@@ -460,11 +460,12 @@ export function LedgerCategoryPicker({ ariaLabel, sessionId, value, categories, 
   })
     .filter(({ children }) => children.length > 0)
   const visibleOptions = visibleCategories.flatMap(({ children }) => children)
+  const defaultOptionId = normalized
+    ? visibleOptions[bestSearchMatchIndex(visibleOptions, normalized, (option) => option.name)]?.id ?? null
+    : null
   const activeOptionId = activeResultId !== null && visibleOptions.some((option) => option.id === activeResultId)
     ? activeResultId
-    : query.trim()
-      ? visibleOptions[0]?.id ?? null
-      : null
+    : defaultOptionId
 
   useEffect(() => {
     if (!open) return

@@ -52,6 +52,7 @@ This file is part of the [product contract](../PRODUCT_CONTRACT.md). It owns the
 ### Search consistency
 
 - Payee and category searches use the same case-insensitive substring-anywhere behavior throughout the register and management surfaces.
+- Searchable category dropdowns keep parent-name matches in the filtered list in display order, while activating the closest matching subcategory (or standalone option such as No default, Payee default or Uncategorized) by exact, prefix, word-start, then substring match, breaking ties by display order, and falling back to the first visible option when only parent names match.
 - Payee and Category checkbox-filter search narrows option labels by substring. Applied choices match exact identities. Qualified subcategories remain distinct even when another parent has a child with the same name.
 
 ## Payees
