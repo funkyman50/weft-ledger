@@ -133,6 +133,7 @@ This file is part of the [product contract](../PRODUCT_CONTRACT.md). It owns the
 - The payee must have no configured default or prior dismissal. Explicit default saves suppress future suggestions. Manual configuration remains available.
 - Wait for the saved write/refresh and conflicting workflows to finish. Merely opening an unchanged existing row does not defer the prompt. Discard stale candidates; advisory lookup errors never fail the saved transaction.
 - Cancel closes the suggestion without changing the payee. Offer Cancel, Save default only and Save and update N. Load eligible-history targets before enabling the update action, use those exact targets atomically, and disable it when N is zero.
+- Confirm a saved suggestion with a neutral workspace notice naming the payee and default category, including the updated transaction count when Save and update N ran.
 
 ### Deleting a payee
 

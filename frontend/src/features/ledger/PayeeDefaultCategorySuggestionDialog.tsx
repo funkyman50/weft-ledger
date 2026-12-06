@@ -9,12 +9,14 @@ export function PayeeDefaultCategorySuggestionDialog({
   payee,
   categoryLabel,
   onClose,
+  onSaved,
   onInspect,
 }: {
   suggestion: PayeeDefaultCategorySuggestion
   payee: Payee
   categoryLabel: string
   onClose: () => void
+  onSaved: (updatedCount: number) => void
   onInspect: () => Promise<unknown>
 }) {
   const defaultCategory = usePayeeDefaultCategory()
@@ -28,7 +30,7 @@ export function PayeeDefaultCategorySuggestionDialog({
   const save = async (updateHistory: boolean) => {
     const targets = updateHistory ? defaultCategory.targets : []
     if (busy || targets === null || (updateHistory && !targets.length)) return
-    if (await defaultCategory.save(payee, suggestion.category_id, targets)) onClose()
+    if (await defaultCategory.save(payee, suggestion.category_id, targets)) onSaved(targets.length)
   }
   const recover = async () => {
     try {

@@ -1623,6 +1623,8 @@ export function LedgerRegisterTable({
   const renderLedgerRow = (row: (typeof sortedRows)[number]) => {
     const isEditing = editing?.id === row.original.id
     const isSplitEditing = isEditing && splitDraft?.rowId === row.original.id
+    const clickSplitSave = () => document.querySelector<HTMLButtonElement>(`[data-split-save="${row.original.id}"]`)?.click()
+    const commitInput = () => { if (isSplitEditing) clickSplitSave(); else void commitEditing() }
     const persistedSplit = !('is_draft' in row.original) && row.original.allocations.length > 0
     const expandedSplit = persistedSplit && (expandedSplitIds.has(row.original.id) || filters.memo.trim() !== '' || hasValueSelection(filters.category))
     const originalUnassigned = !('is_draft' in row.original)
@@ -1708,11 +1710,11 @@ export function LedgerRegisterTable({
           if (isSplitEditing && event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
             event.preventDefault()
             event.stopPropagation()
-            document.querySelector<HTMLButtonElement>(`[data-split-save="${row.original.id}"]`)?.click()
+            clickSplitSave()
             return
           }
           const target = event.target as Element
-          if (isEditing && target instanceof HTMLInputElement && target.classList.contains('bp-cell-input') && (event.key === 'Enter' || event.key === 'Escape')) {
+          if (isEditing && target instanceof HTMLInputElement && target.classList.contains('bp-cell-input') && (event.key === 'Escape' || (!isSplitEditing && event.key === 'Enter'))) {
             keyboardRestoreRef.current = { id: row.original.id, isNew: 'is_draft' in row.original, entryOrigin: 'is_draft' in row.original ? row.original.entryOrigin : undefined }
           }
         }}
@@ -1811,7 +1813,7 @@ export function LedgerRegisterTable({
                 <LedgerMemoInput
                   value={editing.draft.memo}
                   onChange={(memo) => updateDraft({ memo })}
-                  onCommit={() => void commitEditing()}
+                  onCommit={commitInput}
                   onCancel={cancelCurrentEntry}
                 />
               )
@@ -1821,7 +1823,7 @@ export function LedgerRegisterTable({
                 <LedgerAmountInput
                   value={editing.draft.amount}
                   onChange={(amount) => updateDraft({ amount })}
-                  onCommit={() => void commitEditing()}
+                  onCommit={commitInput}
                   onCancel={cancelCurrentEntry}
                 />
               ) : <LedgerDirectionalAmountInput
@@ -1831,7 +1833,7 @@ export function LedgerRegisterTable({
                 onChange={(amount) => updateDraft({ amount })}
                 onKeyDown={(event) => {
                   if (isComposingKey(event.nativeEvent)) return
-                  if (event.key === 'Enter') { event.preventDefault(); void commitEditing() }
+                  if (event.key === 'Enter') { event.preventDefault(); commitInput() }
                   else if (event.key === 'Escape') { event.preventDefault(); cancelCurrentEntry() }
                 }}
               />

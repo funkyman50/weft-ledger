@@ -18,8 +18,8 @@ This file is part of the [product contract](../PRODUCT_CONTRACT.md). It owns the
 
 ### Split draft and commit
 
-- Split editing stages parent edits and allocations together and saves atomically through explicit Save or Cmd/Ctrl+Enter.
-- Clicking outside, blur, and Enter do not save.
+- Split editing stages parent edits and allocations together and saves atomically through explicit Save, Cmd/Ctrl+Enter, or Enter in a text or amount field.
+- Clicking outside and blur do not save.
 - Cancel or Escape restores the entire previous state. In an open picker, Escape closes only the picker.
 - A changed split draft offers Keep editing or Discard changes before account/filter/workflow navigation.
 - This intentionally protects a more detailed draft than bulk staging.

@@ -451,6 +451,7 @@ export function LedgerScreen() {
   const defaultSuggestionPayee = defaultSuggestionDialog ? payees.find((payee) => payee.id === defaultSuggestionDialog.payee_id) : null
   const defaultSuggestionParent = defaultSuggestionDialog ? categories.find((parent) => parent.children?.some((child) => child.id === defaultSuggestionDialog.category_id)) : null
   const defaultSuggestionCategory = defaultSuggestionParent?.children?.find((child) => child.id === defaultSuggestionDialog?.category_id) ?? null
+  const defaultSuggestionLabel = defaultSuggestionParent && defaultSuggestionCategory ? `${defaultSuggestionParent.name}: ${defaultSuggestionCategory.name}` : null
   const startingBalanceAccount = (accounts ?? []).find((account) => account.id === startingBalanceAccountId)
   const usesPlaidWorkflow = combinedScopeSelected || Boolean(selectedAccount?.plaid_connection)
   const initializationPending = Boolean(selectedAccount?.plaid_connection && selectedAccount.starting_balance_initialized_at === null)
@@ -1305,11 +1306,17 @@ export function LedgerScreen() {
         <div className="bp-dialog-footer"><Button size="lg" onClick={() => setNewTransactionChooserOpen(false)}>Cancel</Button><Button size="lg" variant="primary" disabled={newTransactionAccountId === null} onClick={confirmNewTransactionAccount}>Continue</Button></div>
       </Modal>}
       {systemSettingsOpen && <SystemSettingsDialog highlightBankDifferences={highlightBankDifferences} onHighlightBankDifferencesChange={changeHighlightBankDifferences} showAccountIcons={showAccountIcons} onShowAccountIconsChange={changeShowAccountIcons} compactMode={compactMode} onCompactModeChange={changeCompactMode} showNewTransaction={showNewTransaction} onShowNewTransactionChange={changeShowNewTransaction} reviewAfterEdit={reviewAfterEdit} onReviewAfterEditChange={changeReviewAfterEdit} onClose={closeSystemSettings} />}
-      {defaultSuggestionDialog && defaultSuggestionPayee && defaultSuggestionParent && defaultSuggestionCategory && <PayeeDefaultCategorySuggestionDialog
+      {defaultSuggestionDialog && defaultSuggestionPayee && defaultSuggestionLabel && <PayeeDefaultCategorySuggestionDialog
         suggestion={defaultSuggestionDialog}
         payee={defaultSuggestionPayee}
-        categoryLabel={`${defaultSuggestionParent.name}: ${defaultSuggestionCategory.name}`}
+        categoryLabel={defaultSuggestionLabel}
         onClose={() => setDefaultSuggestionDialog(null)}
+        onSaved={(updatedCount) => {
+          setDefaultSuggestionDialog(null)
+          showNotice(updatedCount > 0
+            ? `Default category for ${defaultSuggestionPayee.name} set to ${defaultSuggestionLabel} and applied to ${updatedCount} ${updatedCount === 1 ? 'transaction' : 'transactions'}.`
+            : `Default category for ${defaultSuggestionPayee.name} set to ${defaultSuggestionLabel}.`)
+        }}
         onInspect={history.inspect}
       />}
       {workspace.splitLeavePending && <Modal size="sm" role="alertdialog" labelledBy="split-leave-title" onRequestClose={workspace.keepEditing}>
