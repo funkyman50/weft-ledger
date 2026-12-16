@@ -84,7 +84,7 @@ def _digest(password: str, salt: str) -> str:
 
 
 def _matches(state: PasswordState, password: str) -> bool:
-    return state.digest is None or bool(password and secrets.compare_digest(_digest(password, state.salt), state.digest))
+    return state.digest is None or (state.salt is not None and bool(password and secrets.compare_digest(_digest(password, state.salt), state.digest)))
 
 
 def _new_state(password: str | None) -> PasswordState:

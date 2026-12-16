@@ -1,4 +1,5 @@
 from datetime import date
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import PositiveInt
@@ -31,6 +32,7 @@ from app.schemas import (
     PayeeUnusedDeletionPreview,
     TransactionBulkApply,
     TransactionBulkApplyResult,
+    TransactionBulkChanges,
     TransactionTargets,
 )
 from app.services import commands, ledger, ledger_projection, payees, scheduled_transactions
@@ -55,7 +57,7 @@ def assign_payee(
     db: Session = Depends(get_command_db),
 ) -> TransactionBulkApplyResult:
     with commands.ordinary(db, request.app.state.ledger_history, history="capture", label="Assign payee"):
-        assignment = TransactionBulkApply(targets=payload.targets, changes={"payee_id": payee_id})
+        assignment = TransactionBulkApply(targets=payload.targets, changes=TransactionBulkChanges(payee_id=payee_id))
         result = TransactionBulkApplyResult.model_validate(
             ledger.bulk_apply(db, assignment, assign_payee_sources=True)
         )
@@ -269,7 +271,7 @@ def save_default_category(
     request: Request,
     db: Session = Depends(get_command_db),
 ):
-    history = "capture" if payload.targets else "preserve"
+    history: Literal["capture", "preserve"] = "capture" if payload.targets else "preserve"
     with commands.ordinary(
         db,
         request.app.state.ledger_history,

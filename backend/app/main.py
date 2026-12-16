@@ -11,7 +11,7 @@ from app.config import get_settings
 from app.db import database_generation, hold_database_lock, init_db, make_session_factory
 from app.schema_admission import SCHEMA_REVISION
 from app.diagnostics import DiagnosticMiddleware, configure_diagnostics, diagnostics, operation
-from app.errors import AppError, register_error_handlers
+from app.errors import register_error_handlers
 from app.routers import (
     accounts,
     account_logos,

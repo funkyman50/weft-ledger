@@ -2,7 +2,7 @@ from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import delete, insert, select
+from sqlalchemy import Table, delete, insert, select
 from sqlalchemy.orm import Session
 
 from app.errors import AppError
@@ -16,6 +16,7 @@ def _confirm(db: Session, manager: ledger_history.LedgerHistoryManager, context:
     if context is None:
         return
     table = CommandConfirmation.__table__
+    assert isinstance(table, Table)
     now = datetime.now(UTC).replace(tzinfo=None)
     db.execute(insert(table).values(
         request_id=context.request_id, database_generation=manager.database_generation,
@@ -60,6 +61,7 @@ def _page(db: Session, manager: ledger_history.LedgerHistoryManager):
     page_lock = manager.locked_page(context.session) if context else nullcontext()
     with page_lock as page:
         if context:
+            assert page is not None
             if page.epoch != context.epoch:
                 raise AppError("history_epoch_stale", "The register session changed. Your unsaved work is still here. Try again once the register finishes refreshing.", 409)
             if context.sequence <= page.highwater:

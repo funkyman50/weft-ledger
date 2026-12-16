@@ -279,6 +279,8 @@ def save_rule(db: Session, draft, expected: str) -> PayeeRule:
         None,
     )
     if duplicate:
+        duplicate_payee = db.get(Payee, duplicate.payee_id)
+        assert duplicate_payee is not None
         raise AppError(
             "payee_rule_duplicate",
             "These conditions duplicate an existing rule.",
@@ -286,7 +288,7 @@ def save_rule(db: Session, draft, expected: str) -> PayeeRule:
             {
                 "rule_id": duplicate.id,
                 "position": rules.index(duplicate) + 1,
-                "payee_name": db.get(Payee, duplicate.payee_id).name,
+                "payee_name": duplicate_payee.name,
             },
         )
     rule = db.get(PayeeRule, draft.id) if draft.id is not None else None
@@ -377,7 +379,7 @@ def rename(db: Session, payee_id: int, name: str) -> Payee:
 
 def reference_previews(db: Session, payees: list[Payee], *, now: datetime | None = None) -> list[dict]:
     facts = ledger_projection.payee_reference_facts(db, {payee.id for payee in payees}, now=now)
-    owned = {}
+    owned: dict[int, list[dict]] = {}
     for index, rule in enumerate(stored_rules(db)):
         if rule.payee_id in facts:
             owned.setdefault(rule.payee_id, []).append({
@@ -527,9 +529,12 @@ def out(db: Session, payee: Payee, *, schedule_count: int | None = None) -> dict
 
 def list_out(db: Session) -> list[dict]:
     labels = payee_identity.names(db)
-    scheduled = dict(db.execute(
-        select(ScheduledTransaction.payee_id, func.count()).group_by(ScheduledTransaction.payee_id)
-    ).all())
+    scheduled: dict[int, int] = {
+        payee_id: count
+        for payee_id, count in db.execute(
+            select(ScheduledTransaction.payee_id, func.count()).group_by(ScheduledTransaction.payee_id)
+        ).all()
+    }
     return [{**out(db, payee, schedule_count=scheduled.get(payee.id, 0)), "name": labels[payee.id]}
             for payee in db.scalars(select(Payee).order_by(Payee.name_key, Payee.id)).all()]
 

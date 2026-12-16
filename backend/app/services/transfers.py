@@ -3,6 +3,7 @@ import json
 from collections import Counter
 from datetime import timedelta
 from itertools import batched
+from typing import Any
 
 from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.orm import Session
@@ -114,7 +115,7 @@ def _facts(db: Session, transaction: Transaction) -> dict:
                     partner_relation["flag_source"],
                 ) if partner_relation else None,
             }
-        ) if partner else None,
+        ) if partner and partner_facts is not None and partner_effective is not None else None,
         "missing_pending": ledger_projection.missing_pending(transaction),
     }
 
@@ -146,6 +147,7 @@ def inspect_relationship(db: Session, source: Transaction) -> dict | None:
         return None
     visible_partner = ledger_projection.resolve_relationship(db, partner).parent
     account = db.get(Account, partner.account_id)
+    assert account is not None
     automatic = ledger_projection.active_automatic_transfer(db, anchor)
     return {
         "partner": ledger_projection.row(db, visible_partner) if visible_partner else None,
@@ -304,6 +306,7 @@ def _context_rows(
         proposal.draft.date if proposal else source.date,
         proposal.payee_id if proposal else source_row["payee_id"],
     )
+    proposal_payee = db.get(Payee, proposal.payee_id) if proposal else None
     return {
         "source": source_row,
         "draft": _draft_preview(db, proposal, source.description, ledger_projection.effective_facts(db, source)["category"]["category_id"]) if proposal is not None else None,
@@ -323,7 +326,7 @@ def _context_rows(
             else ["link", "create_counterpart"]
         ),
         "proposal": proposal,
-        "proposal_payee_name": db.get(Payee, proposal.payee_id).name if proposal else None,
+        "proposal_payee_name": proposal_payee.name if proposal_payee else None,
         "counterpart_payee_id": counterpart_payee_id,
         "search_all_accounts": False,
         "counterpart_destinations": [],
@@ -401,17 +404,18 @@ def context(db: Session, source_id: int, scope: str, candidate_id: int | None, c
     counterpart_payee_id = _counterpart_payee_id(
         db, source.account_id, selected_destination.id, source.amount_cents, source.date, source_row["payee_id"],
     ) if selected_destination else None
+    proposal_payee = db.get(Payee, proposal.payee_id) if proposal else None
     return {
         "source": source_row,
         "destination": _destination_out(db, selected_destination) if selected_destination else None,
         "candidates": [_candidate_out(item[3], item[4]) for item in candidates],
-        "candidate": _candidate_out(ledger_projection.row(db, selected), selected_destination) if selected else None,
+        "candidate": _candidate_out(ledger_projection.row(db, selected), selected_destination) if selected and selected_destination else None,
         "scope": scope,
         "next_cursor": None,
-        "context_token": _review_token(db, source, selected, proposal, selected_destination) if proposal is not None else _token(db, source, None),
+        "context_token": _review_token(db, source, selected, proposal, selected_destination) if proposal is not None and selected_destination is not None else _token(db, source, None),
         "allowed_actions": ["link", "create_counterpart", "save_unlinked"] if proposal is not None else ["link", "create_counterpart"],
         "proposal": proposal,
-        "proposal_payee_name": db.get(Payee, proposal.payee_id).name if proposal else None,
+        "proposal_payee_name": proposal_payee.name if proposal_payee else None,
         "counterpart_payee_id": counterpart_payee_id,
         "search_all_accounts": True,
         "counterpart_destinations": counterpart_destinations,
@@ -528,13 +532,14 @@ def _link(db: Session, source: Transaction, candidate: Transaction) -> None:
 
 def ledger_target_id(db: Session, row: Transaction) -> int:
     target_id = ledger_projection.effective_facts(db, row)["transfer_account_id"]
-    if payee_identity.target(db, target_id) is None:
+    if target_id is None or payee_identity.target(db, target_id) is None:
         raise AppError("transfer_not_classified", "Choose a transfer account first.", 422)
     return target_id
 
 
 def _create_counterpart(db: Session, source: Transaction, destination: Account, *, payee_id: int, row_edits=None, teach=True) -> Transaction:
     account = db.get(Account, source.account_id)
+    assert account is not None
     payees.require_assignable(db, payee_id)
     partner = Transaction(
         account_id=destination.id,
@@ -628,6 +633,7 @@ def review(
     source.approved = True
     partner = None
     if intent == "link":
+        assert candidate is not None
         _link(db, source, candidate)
         ledger.apply_comparison_edits(db, candidate, row_edits)
         partner = candidate
@@ -726,6 +732,8 @@ def draft_context(
     counterpart_payee_id = _counterpart_payee_id(
         db, account.id, destination.id, proposal.draft.amount_cents, proposal.draft.date, proposal.payee_id,
     )
+    proposal_payee = db.get(Payee, proposal.payee_id)
+    assert proposal_payee is not None
     return {
         "source": None,
         "draft": _draft_preview(db, proposal, source.description, None),
@@ -737,7 +745,7 @@ def draft_context(
         "context_token": _draft_token(db, account.id, proposal, candidate, destination, description),
         "allowed_actions": ["link", "create_counterpart", "save_unlinked"],
         "proposal": proposal,
-        "proposal_payee_name": db.get(Payee, proposal.payee_id).name,
+        "proposal_payee_name": proposal_payee.name,
         "counterpart_payee_id": counterpart_payee_id,
         "search_all_accounts": False,
         "counterpart_destinations": [],
@@ -767,6 +775,7 @@ def draft_review(
     db.flush()
     partner = None
     if intent == "link":
+        assert candidate is not None
         _link(db, source, candidate)
         ledger.apply_comparison_edits(db, candidate, row_edits)
         partner = candidate
@@ -994,35 +1003,42 @@ def reconcile_automatic(db: Session, account_ids: set[int], *, transaction_ids: 
                 identifiers.add((ledger_projection.current_representative(db, transaction) or transaction).id)
         seeds = [row for batch in batched(identifiers, SQL_ID_BATCH_SIZE) for row in db.execute(query.where(Transaction.account_id.in_(account_ids), Transaction.id.in_(batch))).all()]
     else:
-        destinations = dict(db.execute(select(Transaction.id, Transaction.transfer_account_id).where(Transaction.transfer_account_id.is_not(None))).all())
+        destinations: dict[int, int | None] = {
+            row_id: destination_id
+            for row_id, destination_id in db.execute(select(Transaction.id, Transaction.transfer_account_id).where(Transaction.transfer_account_id.is_not(None))).all()
+        }
         for _ in range(2):
             for source_id, target_id in db.execute(select(BankContinuity.source_transaction_id, BankContinuity.target_transaction_id).where(BankContinuity.state == "active", BankContinuity.transfer_source == "source", BankContinuity.source_transaction_id.in_(destinations))).all():
                 destinations[target_id] = destinations[source_id]
         for source_id, target_id in db.execute(select(TransactionMatch.history_transaction_id, TransactionMatch.feed_transaction_id).where(TransactionMatch.state == "matched", TransactionMatch.transfer_source == "history", TransactionMatch.history_transaction_id.in_(destinations))).all():
             destinations[target_id] = destinations[source_id]
         incoming = {identifier for identifier, destination_id in destinations.items() if destination_id in account_ids}
-        seeds = db.execute(query.where(or_(
+        seeds = list(db.execute(query.where(or_(
             and_(Transaction.account_id.in_(account_ids), or_(Transaction.id.in_(destinations), and_(Transaction.source == "plaid", func.json_extract(Transaction.plaid_raw, "$.personal_finance_category.primary").in_(("TRANSFER_IN", "TRANSFER_OUT", "LOAN_PAYMENTS"))))),
             Transaction.id.in_(incoming),
-        ))).all()
+        ))).all())
     if not seeds:
         return 0
     neighborhoods = {
         (amount, row.date - timedelta(days=14), row.date + timedelta(days=14))
         for row in seeds for amount in (row.amount_cents, -row.amount_cents)
     }
-    pool = {}
+    pool: dict[int, Transaction] = {}
     for batch in batched(neighborhoods, SQL_ID_BATCH_SIZE):
         pool.update((row.id, row) for row in db.scalars(select(Transaction).where(or_(
             *(and_(Transaction.amount_cents == amount, Transaction.date >= first, Transaction.date <= last) for amount, first, last in batch)
         ), Transaction.feed_replacement_id.is_(None))).all())
     projected = ledger_projection.project_rows(db, pool.values(), relationships=ledger_projection.resolve_relationships(db, pool.values()), lookups=lookups)
     claimed = {identifier for batch in batched(pool, SQL_ID_BATCH_SIZE) for identifier in db.scalars(select(Transaction.transfer_partner_id).where(Transaction.transfer_partner_id.in_(batch))).all()}
-    eligible = {identifier: value for identifier, value in projected.items() if identifier not in claimed and _automatic_candidate(*value, lookups.accounts, lookups.linked_account_ids)}
-    groups = {}
-    for transaction, relationship, row in eligible.values():
+    eligible = {
+        identifier: (txn, rel, proj)
+        for identifier, (txn, rel, proj) in projected.items()
+        if identifier not in claimed and _automatic_candidate(txn, rel, proj, lookups.accounts, lookups.linked_account_ids)
+    }
+    groups: dict[int, list[Transaction]] = {}
+    for transaction, _relationship, _row in eligible.values():
         groups.setdefault(transaction.amount_cents, []).append(transaction)
-    edges = []
+    edges: list[dict[str, Any]] = []
     for amount, first_rows in groups.items():
         if amount >= 0:
             continue
@@ -1069,7 +1085,7 @@ def reconcile_automatic(db: Session, account_ids: set[int], *, transaction_ids: 
         for transaction, destination in ((first, second), (second, first)):
             ledger.materialize_transfer_completion(db, transaction, destination.account_id)
         transfer_links.link(first, second)
-        for row, transaction in zip(saved, (first, second)):
+        for row, transaction in zip(saved, (first, second), strict=True):
             row["applied"] = _classification(db, transaction)
         record = db.scalar(select(AutomaticTransferLink).where(AutomaticTransferLink.outflow_transaction_id == first.id, AutomaticTransferLink.inflow_transaction_id == second.id))
         record = record or AutomaticTransferLink(outflow_transaction_id=first.id, inflow_transaction_id=second.id, state="active", reason=reason)

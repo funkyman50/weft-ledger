@@ -11,6 +11,7 @@ from app.schemas import (
     SingleCategorization,
     Target,
     TransactionBulkApply,
+    TransactionBulkChanges,
     TransactionCreate,
     TransactionReview,
     TransactionUpdate,
@@ -131,7 +132,7 @@ def apply_metadata_values(
     if effective is not transaction and payload.kind == "split":
         allocations.copy(db, effective, transaction)
         target_rows = allocations.load(db, [transaction.id])[transaction.id]
-        identifiers = {old.id: new.id for old, new in zip(effective_rows, target_rows)}
+        identifiers = {old.id: new.id for old, new in zip(effective_rows, target_rows, strict=True)}
         payload = payload.model_copy(
             update={
                 "allocations": [
@@ -176,6 +177,7 @@ def apply_comparison_edits(db: Session, transaction: Transaction, edits) -> None
         apply_metadata_values(db, transaction, relationship.relation, projected, values)
     facts = ledger_projection.effective_facts(db, transaction)
     identity = db.get(Payee, facts["payee_id"])
+    assert identity is not None
     transaction.transfer_payee_confirmed = facts["transfer_account_id"] is not None and identity.kind in ("ordinary", "myself")
 
 
@@ -370,7 +372,10 @@ def _delete_payee_references(db: Session, previews: list[dict]) -> None:
     unknown_id = payee_service.system_payee(db, "unknown").id if None in changes.values() else None
     for identifier, destination in changes.items():
         transaction = db.get(Transaction, identifier)
-        transaction.payee_id = destination if destination is not None else unknown_id
+        assert transaction is not None
+        payee_id = destination if destination is not None else unknown_id
+        assert payee_id is not None
+        transaction.payee_id = payee_id
         if transaction.source == "manual":
             transaction.match_tolerance_cents = 0
     db.flush()
@@ -472,7 +477,7 @@ def save_default_category(db: Session, payee_id: int, payload) -> Payee:
             db,
             TransactionBulkApply(
                 targets=payload.targets,
-                changes={"category_id": payload.category_id},
+                changes=TransactionBulkChanges(category_id=payload.category_id),
             ),
         )
     return payee
@@ -534,6 +539,8 @@ def remember_entry_category(db: Session, projected: dict) -> dict | None:
     if not _category_memory_eligible(projected):
         return None
     payee = db.get(Payee, projected["payee_id"])
+    if payee is None:
+        return None
     category_id = projected["category_id"]
     if category_id is not None and payee_service.active_category(db, category_id) is None:
         return None
@@ -673,7 +680,7 @@ def _rule_rows(db: Session, projection):
 def rule_collection(db: Session) -> dict:
     rules = payee_service.stored_rules(db)
     evaluator = payee_service.load_evaluator(db)
-    counts = {rule.id: [0, 0] for rule in rules}
+    counts: dict[int, list[int | None]] = {rule.id: [0, 0] for rule in rules}
     evaluation_error = None
     try:
         for transaction, projected, _ in _rule_rows(db, ledger_projection.parent_projection(db, None)):
@@ -681,9 +688,11 @@ def rule_collection(db: Session) -> dict:
             reached = False
             for item in evaluator.items:
                 if evaluator.matches(item, *facts):
-                    counts[item["id"]][0] += 1
+                    entry = counts[item["id"]]
+                    assert entry[0] is not None and entry[1] is not None
+                    entry[0] += 1
                     if not reached:
-                        counts[item["id"]][1] += 1
+                        entry[1] += 1
                         reached = True
     except payee_service.RuleEvaluationError as error:
         counts = {rule.id: [None, None] for rule in rules}
@@ -761,10 +770,12 @@ def _payee_preview_evaluation(db: Session, payload) -> dict:
         }
     items.sort(key=lambda item: ledger_projection.chronology_key(item["date"], item["amount_cents"], item["id"], item["source"]), reverse=True)
     ledger_projection.fill_tokens(db, projection, items, lookups=lookups)
+    selected_payee = db.get(Payee, selected["payee_id"])
+    assert selected_payee is not None
     identity = {
         "rules": payload.expected_rules_token, "draft": selected,
         "outcomes": [(item["id"], item["edit_token"], decisions[str(item["id"])]) for item in items],
-        "payee": payee_service.out(db, db.get(Payee, selected["payee_id"])),
+        "payee": payee_service.out(db, selected_payee),
         "categories": [(item.id, item.parent_id, item.archived, item.name) for item in db.scalars(select(Category).order_by(Category.id)).all()],
     }
     token = hashlib.sha256(json.dumps(identity, sort_keys=True, default=str).encode()).hexdigest()
@@ -864,6 +875,7 @@ def create_transaction(db: Session, payload: TransactionCreate) -> dict:
     matching.reconcile(db, {txn.account_id}, allow_automatic=True, expire_stale=True, transaction_ids={txn.id})
     db.flush()
     visible = ledger_projection.resolve_relationship(db, txn).parent
+    assert visible is not None
     result = ledger_projection.row(db, visible)
     if payload.categorization is not None and payload.categorization.kind == "single":
         result["payee_category_memory"] = remember_entry_category(db, result)
@@ -935,7 +947,8 @@ def edit_transaction(db: Session, transaction_id: int, payload: TransactionUpdat
     matching.reconcile(db, {row.account_id for row in changed}, allow_automatic=True, expire_stale=True, transaction_ids={row.id for row in changed})
     db.flush()
     visible = ledger_projection.resolve_relationship(db, txn).parent
-    if review_changed and visible is not None and visible.source == "plaid" and (
+    assert visible is not None
+    if review_changed and visible.source == "plaid" and (
         visible.id == txn.id or "review" in ledger_projection.row(db, visible)["allowed_actions"]
     ):
         visible.approved = True

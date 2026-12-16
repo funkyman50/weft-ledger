@@ -40,8 +40,10 @@ def _stop() -> None:
                 process.kill()
             process.wait(timeout=TRANSPORT_SECONDS)
         finally:
-            process.stdin.close()
-            process.stdout.close()
+            if process.stdin is not None:
+                process.stdin.close()
+            if process.stdout is not None:
+                process.stdout.close()
 
 
 def close() -> None:
@@ -64,23 +66,26 @@ def _exchange(pattern: str, text: str, budget: float) -> tuple[bool, float]:
             close_fds=True,
             bufsize=0,
         )
+        assert _process.stdin is not None and _process.stdout is not None
         os.set_blocking(_process.stdin.fileno(), False)
         os.set_blocking(_process.stdout.fileno(), False)
+    stdin, stdout = _process.stdin, _process.stdout
+    assert stdin is not None and stdout is not None
     pending = memoryview(json.dumps([pattern, text, budget]).encode() + b"\n")
     while pending:
         remaining = deadline - time.monotonic()
-        if remaining <= 0 or not select.select([], [_process.stdin], [], remaining)[1]:
+        if remaining <= 0 or not select.select([], [stdin], [], remaining)[1]:
             raise EvaluatorUnavailable
         try:
-            pending = pending[os.write(_process.stdin.fileno(), pending):]
+            pending = pending[os.write(stdin.fileno(), pending):]
         except BlockingIOError:
             continue
     response = bytearray()
     while not response.endswith(b"\n"):
         remaining = deadline - time.monotonic()
-        if remaining <= 0 or not select.select([_process.stdout], [], [], remaining)[0]:
+        if remaining <= 0 or not select.select([stdout], [], [], remaining)[0]:
             raise EvaluatorUnavailable
-        chunk = os.read(_process.stdout.fileno(), 128)
+        chunk = os.read(stdout.fileno(), 128)
         if not chunk or len(response) + len(chunk) > 128:
             raise EvaluatorUnavailable
         response.extend(chunk)
@@ -138,6 +143,7 @@ def _serve() -> None:
     signal.signal(signal.SIGALRM, _expired)
     for line in sys.stdin.buffer:
         start = time.monotonic()
+        result: bool | str
         try:
             pattern, text, budget = json.loads(line)
             start = time.monotonic()

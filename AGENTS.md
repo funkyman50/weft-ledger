@@ -1,93 +1,72 @@
 # Weft project guidance
 
-Weft is a pre-1.0 personal account register. This file guides coding agents and maintainers working in this repository. [CONTRIBUTING.md](CONTRIBUTING.md) owns contribution policy; pull requests are not accepted yet.
-
-[PRODUCT_CONTRACT.md](docs/PRODUCT_CONTRACT.md) and its area files under `docs/contract/` own approved product requirements. The maintainer's explicit current direction controls product decisions. Future ideas and existing or old routes do not expand scope.
+Weft is a pre-1.0 personal account register. [CONTRIBUTING.md](CONTRIBUTING.md) owns contribution policy (pull requests are not accepted yet). [PRODUCT_CONTRACT.md](docs/PRODUCT_CONTRACT.md) and `docs/contract/` own approved product requirements; the maintainer's explicit current direction controls product decisions. External provider quirks live in [docs/domain/](docs/domain/plaid.md) ([Plaid](docs/domain/plaid.md), [OpenAI](docs/domain/openai.md)). Future ideas and existing or old routes do not expand scope.
 
 ## Read and work within the boundary
 
-Read this file and the contract's opening scope, section index, terms, and exclusions. Then read the complete sections affected by the task and their dependencies. Register changes can affect history, matching and transfers. Connection changes can affect initialization, pending lifecycle and data custody. Before changing source, read the entries for the affected files in the [owner map](docs/CODE_OWNERSHIP.md). [README.md](README.md#documentation) provides the documentation map and operating instructions.
+Read this file and the contract's opening scope, index, terms, and exclusions, then the full affected contract sections and their dependencies (register changes affect history, matching, and transfers; connection changes affect initialization, pending lifecycle, and custody). See [README.md](README.md#documentation) for the doc map and setup.
 
-If implementation and the contract disagree, state the mismatch. A requested defect fix restores approved behavior. An approved product change must update the affected contract before implementation. Do not rewrite a requirement to justify accidental behavior.
+If code and contract disagree, state the mismatch. A defect fix restores approved behavior; an approved product change updates the contract before implementation. Do not rewrite requirements to justify accidental behavior.
 
-Maintain one current runtime, schema, API and caller set. Do not add speculative dual readers/writers, aliases, deprecated routes/parameters, old API payload parsers, internal-shape adapters or historical migration support. Obsolete runtime code can be removed without maintaining compatibility with discarded formats.
+Maintain one current runtime, schema, API, and caller set. Do not add speculative dual readers/writers, aliases, deprecated routes/parameters, old payload parsers, or historical migration support. Obsolete runtime code can be removed without backward compatibility.
 
-Beyond the approved deterministic Scheduled projected balance, do not restore forecasting, budgeting, amortization, loan planning, split transfers, automatic counterpart creation beyond approved scheduled transfers, synchronized twin editing, generic database-shaped transaction writes, or compatibility routes without a new product decision. `loan` remains an account-type label; Loan details and Resolve difference follow the loan contract.
+Beyond the approved deterministic Scheduled projected balance, do not restore forecasting, budgeting, amortization, loan planning, split transfers, automatic counterpart creation beyond approved scheduled transfers, synchronized twin editing, generic DB-shaped transaction writes, or compatibility routes without a new product decision. `loan` remains an account-type label; Loan details and Resolve difference follow the loan contract.
 
-Preserve unrelated working-tree changes. Make surgical changes and keep APIs intent-shaped. Render client permissions from `LedgerRow.allowed_actions` and `editable_fields`; the backend ledger remains the policy owner.
+Preserve unrelated working-tree changes. Make surgical changes and keep APIs intent-shaped. Render client permissions from `LedgerRow.allowed_actions` and `editable_fields`; the backend ledger owns policy.
 
-Use the supported [runtime with one backend process](docs/OPERATIONS.md#runtime-model). Do not add workers that separate page history, recorded outcomes or scheduled jobs across processes.
-
-The regex evaluator subprocess is a bounded computation helper, not another backend runtime. It receives only pattern/text pairs with no inherited environment, database, page history, jobs or provider credentials.
+Use the supported [single-process runtime](docs/OPERATIONS.md#runtime-model). Do not add workers that split page history, recorded outcomes, or scheduled jobs across processes. The regex evaluator subprocess ([rule_regex.py](backend/app/services/rule_regex.py)) is a bounded stdlib-only computation helper with `env={}` and no DB, history, jobs, or credentials.
 
 ## Saved data
 
-The [data-protection contract](docs/contract/system.md#data-protection-and-schema-upgrades) governs saved data. These rules always apply:
+The [data-protection contract](docs/contract/system.md#data-protection-and-schema-upgrades) governs saved data:
 
-- A schema mismatch never authorizes deletion. Startup and restore refuse an incompatible schema without replacing saved data.
-- A schema change must state how it handles existing installations before execution.
-- A destructive reset requires explicit approval of the data lost and retained, and a recovery copy.
+- A schema mismatch never authorizes deletion; startup and restore refuse incompatible schemas without replacing saved data.
+- A schema change must state its preserving upgrade procedure for existing installations before execution.
+- A destructive reset requires explicit approval of data lost/retained plus a recovery copy.
 - Only explicitly designated isolated test data is disposable. Never experiment on a real database; use synthetic data.
-- Historical schema migrations, legacy-data conversion and older-backup recovery are outside scope.
-- Never commit databases, backups, recovery keys, `.env` files, logs or real financial data.
+- Historical schema migrations, legacy-data conversion, and older-backup recovery are outside scope.
+- Never commit databases, backups, recovery keys, `.env` files, logs, or real financial data.
 
 ## Code ownership
 
-The [owner map](docs/CODE_OWNERSHIP.md) names the owner of each responsibility and the register read boundaries. The source is arranged as follows:
+- `frontend/src/App.tsx` and `frontend/src/api/` own auth, query boundary, ordered page-session writes, and recovery reads.
+- `frontend/src/features/<area>/` owns accounts, categories, payees, ledger, plaid, and settings UI.
+- `frontend/src/components/` and `frontend/src/lib/` own shared controls and pure helpers; `frontend/src/blueprint.css` owns design tokens.
+- `backend/app/services/` owns domain policy (one owner per workflow); `backend/app/routers/` translates HTTP commands without recreating domain policy.
+- `backend/app/db.py`, `schema.sql`, `schema_admission.py`, and `models.py` own the current schema and startup admission.
 
-- `frontend/src/App.tsx` and `frontend/src/api/` own authentication, the runtime/query boundary, ordered page-session writes and recovery reads.
-- `frontend/src/features/<area>/` owns the accounts, categories, payees, ledger, plaid and settings interfaces.
-- `frontend/src/components/` and `frontend/src/lib/` own shared controls and pure helpers. `frontend/src/blueprint.css` owns design tokens.
-- `backend/app/services/` owns domain policy, with one owner for each workflow.
-- `backend/app/routers/` translates retained HTTP commands; it does not recreate domain policy.
-- `backend/app/db.py`, `schema.sql`, `schema_admission.py` and `models.py` own the current schema and startup admission.
+Cross-owner invariants (partially enforced in [scripts/check_invariants.py](scripts/check_invariants.py)):
 
-These rules apply across owners:
-
-- `backend/app/services/ledger_projection.py` is the sole read-only ledger projection and action-policy owner. Do not add a second one, and do not import domain command owners into it.
-- A ledger command passes through the ordered client transport and the backend command boundary. An unknown sent-write outcome blocks later writes until the prescribed inspection and fresh reads succeed. Provider sync and staged connection use their named provider boundaries. Preserve those distinctions when changing callers; do not add a second persistence-policy owner.
+- `backend/app/services/ledger_projection.py` is the sole read-only ledger projection and action-policy owner. Never add a second one or import domain command owners into it.
+- Ledger commands pass through the ordered client transport (`frontend/src/api/client.ts`) and backend command boundary (`backend/app/services/commands.py`). Unknown sent-write outcomes block later writes until prescribed inspection and fresh reads succeed. Provider sync and staged conversion keep their separate provider boundaries.
+- **Register read boundaries:** Register reads filter transaction facts before projecting returned rows, sharing field ownership and one read-local time across filters, visibility, balances, and permissions. Page and full-selection tokens share provider-payload loading; selection builds tokens with each row and its existing category snapshot. Full selection still returns every match. Balance reads use reduced facts and the same visibility resolver while preserving loaded session attributes without reloading expired ones. Preserve complete-history inputs for counts and running balances. Page, selection, account-list, payee-assignment-count, schedule, and detailed conversion-review GETs hold a database read snapshot (`read_snapshot`) until their response dicts finish, then release it; final sync review counting holds its own read snapshot before the sync-state save. These read boundaries do not own command writes.
 - Bump `LIFECYCLE_RULE_VERSION` in `backend/app/diagnostics.py` when automatic matching or lifecycle policy changes.
-- Use the shared owner for buttons, dialogs, menus, pickers and search before adding a surface-specific variant.
+- Reuse shared owners for buttons (`Button`), dialogs (`Modal`, `DialogHeader`), menus (`ActionMenu`), pickers (`FilterSelect`), and search before adding surface-specific variants.
 
 ## Documentation
 
-Before completion, update the permanent document whose facts changed. Unresolved findings go to the [future-concepts queue](docs/FUTURE_FEATURES_AND_CONCEPTS.md). Do not create historical audit or plan archives. Never put real financial data, credentials or personal details in documentation.
-
-Check affected local links, heading anchors, source paths and commands. Update only documents whose behavior or guidance changed. Add a concise flow/invariant explanation to the owner map only when it resolves a recurring question or difficult handoff.
+Before completion, update the permanent doc whose facts changed and put unresolved findings in [FUTURE_FEATURES_AND_CONCEPTS.md](docs/FUTURE_FEATURES_AND_CONCEPTS.md). Do not create historical audit or plan archives. Never put real financial data, credentials, or personal details in documentation.
 
 ## Writing style
 
-Use simplified technical English principles. Lead with the purpose or answer. Explain behavior and limits before commands, fields and source references.
-
-- Use one term for one concept. Define unfamiliar project terms or link to their owner.
-- Put conditions before the rules they affect. Use `must` for requirements and `can` for capability.
-- Keep code facts, project requirements, dated checks, proposals and unanswered questions distinct. Use present tense for verified current behavior.
-- Preserve necessary precision: exact labels, identifiers, states, formulas and failure classes. Put dense detail in subordinate sections, tables, lists or examples.
-- Avoid unsupported claims such as safe, complete, guaranteed or production-ready.
-- Give each explanation one home. Link to that home instead of copying it.
-
-A rewrite must preserve approved behavior, conditions, exceptions and visual requirements. Exact APIs, schema and token values live in source.
+Use simplified technical English: lead with the purpose or answer, put conditions before rules (`must` for requirements, `can` for capability), use one term per concept, keep verified facts distinct from proposals, avoid unsupported claims ("safe", "complete", "guaranteed"), and give each explanation one home (link instead of copying).
 
 ## Verification and automated tests
 
-Default: no new automated tests. Add one only for a reproduced defect. It must fail against the broken behavior, pass with the fix, protect a stable observable boundary, and justify its maintenance. Do not add tests for features, refactors, coverage targets, hypothetical failures or implementation structure.
+Default: no new automated tests. Add one only for a reproduced defect (fails before fix, passes after, protects a durable observable boundary, justifies maintenance). Never add tests for features, refactors, coverage targets, or hypothetical failures.
 
-Use applicable non-test checks: compilation, linting, builds, schema/startup validation and deliberate manual acceptance. For documentation-only changes, check facts, links, anchors and whitespace.
-
-Run the source checks from the repository root. [README.md](README.md#verification) lists the existing regression tests.
+Run applicable checks from the repo root ([README.md](README.md#verification) lists all commands and tests):
 
 ```bash
-(cd backend && uv run python -m compileall -q app)
-(cd frontend && npm run lint)
-(cd frontend && npm run build)
+(cd backend && uv run --frozen python -m compileall -q app)
+uvx ruff==0.16.4 check backend/app backend/tests scripts/ weft
+uv run --directory backend --frozen --with mypy==2.4.1 mypy --config-file ../mypy.ini app
+python3 scripts/check_invariants.py
+(cd frontend && npm run lint && npm run build)
 ```
 
-Every new persistent write route must enter its command or provider boundary, state its history/outcome policy, and pass a persisted-after-success acceptance check on disposable data.
-
-Before shipping a schema change, verify its stated handling of existing installations on synthetic data. Check saved values, IDs, relationships, initialization, provider custody/cursors and schedules through fresh reads. Verify that failed admission preserves the original data and blocks normal work.
+Every new persistent write route must enter its command or provider boundary, state its history/outcome policy, and pass a persisted-after-success check on disposable data. Schema changes must verify preserving upgrades and refusal-without-mutation on synthetic data.
 
 ## Comments and docstrings
 
-Default: none. Add a comment only for a fact the code cannot encode: an invariant, a rejected alternative likely to recur, a hazard, an intentional omission, a copied algorithm with its source, or an external workaround with a resolvable issue reference. Prefer names, types, structure or assertions. Use one sentence by default and at most three.
-
-Do not narrate code, restate helper bodies, add section banners, record history in source, retain commented-out code, or add TODO/FIXME without a ticket.
+Default: none. Add a comment only for a fact code cannot encode (an invariant, rejected alternative likely to recur, hazard, intentional omission, copied algorithm source, or external workaround). One sentence by default, at most three. Never narrate code, add section banners, record history in source, leave commented-out code, or add unlinked TODO/FIXME.

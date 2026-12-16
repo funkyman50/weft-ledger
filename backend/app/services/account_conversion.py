@@ -1,7 +1,9 @@
 import hashlib
 import json
+from collections.abc import Mapping
 from datetime import date, datetime, timedelta
 from itertools import batched
+from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -25,7 +27,6 @@ from app.schemas import AccountCreate
 from app.services import account_initialization as initialization
 from app.services import (
     accounts,
-    categories,
     ledger,
     ledger_history,
     ledger_projection,
@@ -69,11 +70,11 @@ def _active_attempt(db: Session) -> AccountConversionAttempt | None:
 
 
 def _item_links(db: Session, item_id: int) -> list[PlaidAccountLink]:
-    return db.scalars(
+    return list(db.scalars(
         select(PlaidAccountLink)
         .where(PlaidAccountLink.plaid_item_id == item_id)
         .order_by(PlaidAccountLink.id)
-    ).all()
+    ).all())
 
 
 def _shared_item(db: Session, item_id: int) -> bool:
@@ -469,7 +470,7 @@ def _upsert_rows(db: Session, attempt: AccountConversionAttempt, events: list[di
                 replaced.removed_at = datetime.now()
     for raw in removed:
         provider_id = raw.get("transaction_id")
-        row = rows_by_provider_id.get(provider_id)
+        row = rows_by_provider_id.get(provider_id) if isinstance(provider_id, str) else None
         if row is not None:
             row.removed_at = datetime.now()
     db.flush()
@@ -619,18 +620,21 @@ def _load_review_facts(db: Session, attempt: AccountConversionAttempt) -> dict:
         .where(AccountConversionRow.attempt_id == attempt.id, AccountConversionRow.removed_at.is_(None))
         .order_by(AccountConversionRow.date, AccountConversionRow.id)
     ).all()
-    direct_by_id = {
+    direct_by_id: dict[str, Transaction] = {
         row.plaid_txn_id: row
         for row in db.scalars(
             select(Transaction)
             .join(AccountConversionRow, Transaction.plaid_txn_id == AccountConversionRow.provider_transaction_id)
             .where(AccountConversionRow.attempt_id == attempt.id, AccountConversionRow.removed_at.is_(None))
         ).all()
+        if row.plaid_txn_id is not None
     }
     stored = db.scalars(select(Transaction).where(Transaction.account_id == attempt.account_id)).all()
     stored_by_id = {row.id: row for row in stored}
     relationships = ledger_projection.resolve_relationships(db, stored)
-    replacements, replacement_chains, superseded_skipped_ids = {}, {}, []
+    replacements: dict[str, Transaction] = {}
+    replacement_chains: dict[str, list[tuple[int, int]]] = {}
+    superseded_skipped_ids: list[str] = []
     for provider_id, identity in direct_by_id.items():
         if identity.account_id != attempt.account_id or identity.feed_replacement_id is None:
             continue
@@ -652,7 +656,7 @@ def _load_review_facts(db: Session, attempt: AccountConversionAttempt) -> dict:
     feed = [row for row in staged_rows if row.provider_transaction_id not in superseded_id_set]
     history = [
         row for row in stored
-        if relationships[row.id].parent is not None and relationships[row.id].parent.id == row.id
+        if (parent := relationships[row.id].parent) is not None and parent.id == row.id
         and row.source != "starting_balance"
         and row.feed_replacement_id is None
         and row.plaid_txn_id not in superseded_id_set
@@ -668,10 +672,10 @@ def _load_review_facts(db: Session, attempt: AccountConversionAttempt) -> dict:
     history_ids = {row.id for row in history}
     returning_parents = {}
     for bank in feed:
-        identity = identities[bank.provider_transaction_id]
-        if identity is None:
+        returning_identity = identities[bank.provider_transaction_id]
+        if returning_identity is None:
             continue
-        parent = _returning_parent(identity, returning_ids, relationships, replacements)
+        parent = _returning_parent(returning_identity, returning_ids, relationships, replacements)
         returning_parents[bank.provider_transaction_id] = parent
         if parent.id not in history_ids:
             history.append(parent)
@@ -714,7 +718,7 @@ def _history_structure(row: Transaction, relation: TransactionMatch | None) -> t
     )
 
 
-def _edge_choices(edge: dict, facts: dict) -> dict[str, str]:
+def _edge_choices(edge: dict, facts: Mapping[str, Any]) -> dict[str, str]:
     choices = matching.default_sources_from_facts(facts)
     if edge["fixed_owner"] is not None:
         choices["transfer_source"] = edge["fixed_owner"]
@@ -755,7 +759,7 @@ def _proposal_state(
     resolver = resolver or payees.load_evaluator(db)
     history_by_id = {row.id: row for row in history}
     effective_facts = loaded["effective_facts"]
-    history_by_amount = {}
+    history_by_amount: dict[int, list[Transaction]] = {}
     for row in history:
         if row.id not in returning_history_ids:
             history_by_amount.setdefault(row.amount_cents, []).append(row)
@@ -827,7 +831,8 @@ def _proposal_state(
             }
             edges.append(edge)
     posted_edges = [edge for edge in edges if not edge["pending"]]
-    feed_neighbors, history_neighbors = {}, {}
+    feed_neighbors: dict[str, set[str]] = {}
+    history_neighbors: dict[int, set[str]] = {}
     for edge in edges:
         feed_neighbors.setdefault(edge["feed_id"], set()).add(edge["key"])
         history_neighbors.setdefault(edge["history_id"], set()).add(edge["key"])
@@ -1270,7 +1275,7 @@ def summary(
         "state": attempt.state,
         "error": attempt.error,
         "institution": item.institution if item else UNKNOWN_INSTITUTION_NAME,
-        "shared_item_id": item.id if shared_item else None,
+        "shared_item_id": item.id if shared_item and item is not None else None,
         "provider_account": attempt.provider_account,
         "review_all_new": attempt.review_all_new,
         "review": _preview_from_state(db, attempt, state, review_rows) if state is not None else None,
@@ -1288,7 +1293,7 @@ def _feed_row(
     category_map: dict[int, Category],
 ) -> dict:
     raw = row.raw or {}
-    parent = category_map.get(category.parent_id) if category is not None else None
+    parent = category_map.get(category.parent_id) if category is not None and category.parent_id is not None else None
     return {
         "id": row.provider_transaction_id,
         "date": row.date,
@@ -1752,7 +1757,7 @@ def _disconnect(
 ) -> dict:
     ledger_history.reserve_write(db)
     try:
-        account = accounts.verify_close_preview(db, account_id, preview_token) if close_account else db.get(Account, account_id)
+        account = accounts.verify_close_preview(db, account_id, preview_token or "") if close_account else db.get(Account, account_id)
         link = db.scalar(select(PlaidAccountLink).where(PlaidAccountLink.account_id == account_id))
         if account is None:
             raise AppError("account_not_found", "Account not found", 404)

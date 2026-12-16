@@ -20,8 +20,8 @@ from starlette.staticfiles import StaticFiles
 
 MAX_FILE_BYTES = 5 * 1024 * 1024
 MAX_EVENT_BYTES = 8192
-LIFECYCLE_RULE_VERSION = 11
-_context = ContextVar("diagnostics", default={})
+LIFECYCLE_RULE_VERSION = 12
+_context: ContextVar[dict[str, object] | None] = ContextVar("diagnostics", default=None)
 _numeric_fields = {
     "status", "duration_ms", "item_id", "followup", "page", "added", "modified",
     "removed", "matched", "suggested", "queued", "error_count", "item_count",
@@ -164,7 +164,7 @@ class Diagnostics:
             value = {
                 "time": datetime.now(UTC).isoformat(), "event_id": str(uuid4()),
                 "boot_id": self.boot_id, "pid": os.getpid(), "level": level,
-                "event": event, **safe_fields({**_context.get(), **fields}),
+                "event": event, **safe_fields({**(_context.get() or {}), **fields}),
             }
             if error is not None:
                 value.update(exception_fields(error))
@@ -276,7 +276,7 @@ diagnostics = Diagnostics()
 
 
 def lifecycle_fields(workflow, decision, reason, **fields):
-    return safe_fields({**_context.get(), **fields, "workflow": workflow, "decision": decision, "reason": reason, "rule_version": LIFECYCLE_RULE_VERSION})
+    return safe_fields({**(_context.get() or {}), **fields, "workflow": workflow, "decision": decision, "reason": reason, "rule_version": LIFECYCLE_RULE_VERSION})
 
 
 class SafeLogHandler(logging.Handler):
@@ -298,7 +298,7 @@ def configure_diagnostics(db_path, log_dir=None):
 
 @contextmanager
 def diagnostic_context(**fields):
-    token = _context.set({**_context.get(), **safe_fields(fields)})
+    token = _context.set({**(_context.get() or {}), **safe_fields(fields)})
     try:
         yield
     finally:
@@ -306,7 +306,7 @@ def diagnostic_context(**fields):
 
 
 def current_diagnostic_id():
-    return _context.get().get("diagnostic_id")
+    return (_context.get() or {}).get("diagnostic_id")
 
 
 @contextmanager

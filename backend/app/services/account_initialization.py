@@ -148,7 +148,7 @@ def _starting_balance_state(db: Session, account_id: int) -> StartingBalanceStat
             {transaction.id for transaction, _projected in pending if transaction.manually_cleared},
             eligible_ids,
         )
-        if initialized
+        if initialized and starting_balance is not None
         else None
     )
     context_value = {
@@ -275,10 +275,10 @@ def _preview_token(
     value = {
         "context_token": context_token,
         "reference_balance_cents": reference_balance_cents,
-        "included_pending": sorted(
-            ({"id": target.id, "edit_token": target.edit_token} for target in targets),
-            key=lambda target: target["id"],
-        ),
+        "included_pending": [
+            {"id": target.id, "edit_token": target.edit_token}
+            for target in sorted(targets, key=lambda target: target.id)
+        ],
     }
     return hashlib.sha256(
         json.dumps(value, default=str, sort_keys=True).encode()

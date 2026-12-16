@@ -1,3 +1,4 @@
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
@@ -14,8 +15,10 @@ router = APIRouter(prefix="/api/ledger-history", tags=["ledger-history"])
 
 def _session_header(request: Request) -> str:
     value = request.headers.get("X-Ledger-Session")
+    if value is None:
+        raise AppError("history_metadata_invalid", "Ledger history session is invalid.", 422)
     try:
-        UUID(value or "")
+        UUID(value)
     except ValueError as error:
         raise AppError("history_metadata_invalid", "Ledger history session is invalid.", 422) from error
     return value
@@ -41,9 +44,18 @@ def state(
         raise AppError("history_metadata_invalid", "Ledger history request identity is incomplete.", 422)
     manager = request.app.state.ledger_history
     session = _session_header(request)
-    outcome = commands.inspect_outcome(db, manager, ledger_history.PageRequest(
-        session=request_session, request_id=request_id, sequence=request_sequence, epoch=epoch,
-    ), request_generation) if request_id is not None else None
+    outcome = (
+        commands.inspect_outcome(
+            db,
+            manager,
+            ledger_history.PageRequest(
+                session=request_session, request_id=request_id, sequence=request_sequence, epoch=epoch,
+            ),
+            request_generation,
+        )
+        if request_id is not None and request_sequence is not None and epoch and request_session and request_generation
+        else None
+    )
     with manager.locked_page(session, create=True) as page:
         state = {**manager.state(page), "database_generation": manager.database_generation, "outcome": outcome}
         if request_id is None and epoch is not None and epoch != page.epoch:
@@ -51,7 +63,7 @@ def state(
         return state
 
 
-def _replay(request: Request, payload: LedgerHistoryReplay, direction: str, db: Session):
+def _replay(request: Request, payload: LedgerHistoryReplay, direction: Literal["undo", "redo"], db: Session):
     return commands.replay(
         db, request.app.state.ledger_history,
         action_id=payload.action_id,

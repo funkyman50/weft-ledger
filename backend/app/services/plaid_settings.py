@@ -141,7 +141,7 @@ def status(db, settings) -> dict:
     }
 
 
-def save(db, settings, revision: str, client_id: str, secret: str | None, environment: str) -> dict:
+def save(db, settings, revision: str, client_id: str, secret: str | None, environment: Literal["production", "sandbox"]) -> dict:
     current = expect_revision(settings, revision)
     client_id = client_id.strip()
     secret = secret.strip() if secret is not None else None

@@ -143,9 +143,9 @@ def _candidate_graph(
         )
         for row in relevant.values()
     }
-    evidence = {}
-    pending_edges = {row_id: [] for row_id in pending}
-    posted_edges = {row_id: [] for row_id in posted}
+    evidence: dict[tuple[int, int], matching.MatchEvidence] = {}
+    pending_edges: dict[int, list[int]] = {row_id: [] for row_id in pending}
+    posted_edges: dict[int, list[int]] = {row_id: [] for row_id in posted}
     for pending_row in pending.values():
         for posted_row in posted.values():
             distance = matching.candidate_distance(
@@ -159,6 +159,7 @@ def _candidate_graph(
             pair = matching.candidate_evidence(
                 facts[pending_row.id], facts[posted_row.id]
             )
+            assert pair is not None
             evidence[(pending_row.id, posted_row.id)] = pair
             pending_edges[pending_row.id].append(posted_row.id)
             posted_edges[posted_row.id].append(pending_row.id)
@@ -192,6 +193,7 @@ def _recommend(db: Session, pending: Transaction) -> tuple[Transaction | None, s
     evidence = matching.candidate_evidence(
         graph.facts[pending.id], graph.facts[candidate_id], resolver
     )
+    assert evidence is not None
     return graph.posted[candidate_id], "; ".join(evidence.reasons) + "."
 
 
@@ -203,6 +205,7 @@ def _token(db: Session, pending: Transaction, cleared: Transaction | None) -> st
         facts = ledger_projection.relationship_facts(db, row, effective)
         owner_rows = {owner.id: owner for owner in effective["owners"].values()}
         anchor = db.get(Transaction, facts["transfer"]["anchor_id"])
+        assert anchor is not None
         partner = (
             db.get(Transaction, facts["transfer"]["partner_id"])
             if facts["transfer"]["partner_id"] is not None
@@ -270,10 +273,11 @@ def _token(db: Session, pending: Transaction, cleared: Transaction | None) -> st
                 ),
             }
             | {
+                "bank_continuity": ledger_projection.bank_continuity_facts(row),
                 "relations": [
                     ledger_projection.match_relation_facts(relation)
                     for relation in relations
-                ]
+                ],
             }
         )
 
@@ -304,7 +308,7 @@ def transfer_policy(
     cleared_effective = ledger_projection.effective_facts(db, cleared)
     pending_payee = db.get(Payee, pending_effective["payee_id"])
     cleared_payee = db.get(Payee, cleared_effective["payee_id"])
-    preferred_payee = "cleared" if pending_payee.kind in ("unknown", "starting_balance") and cleared_payee.kind in ("ordinary", "myself") else "pending"
+    preferred_payee = "cleared" if (pending_payee is not None and pending_payee.kind in ("unknown", "starting_balance") and cleared_payee is not None and cleared_payee.kind in ("ordinary", "myself")) else "pending"
     facts = payee_identity.combination_facts(db, pending_effective, cleared_effective)
     transfer = facts["has_transfer"]
     pending_anchor = pending_effective["relationship"].anchor
@@ -340,7 +344,7 @@ def transfer_policy(
                 blocking_code="lifecycle_transfer_partner_conflict",
                 blocking_status=409,
             )
-        for source, anchor, effective in (("pending", pending_anchor, pending_effective), ("cleared", cleared_anchor, cleared_effective)):
+        for _source, anchor, effective in (("pending", pending_anchor, pending_effective), ("cleared", cleared_anchor, cleared_effective)):
             if anchor.transfer_partner_id is not None:
                 partner = db.get(Transaction, anchor.transfer_partner_id)
                 if partner is None or effective["transfer_account_id"] != partner.account_id:
@@ -359,24 +363,24 @@ def require_transfer_policy(policy: dict) -> None:
 
 def disappearance_message(db: Session, pending: Transaction) -> str:
     anchor = ledger_projection.transfer_anchor(db, pending)
+    suffix = " and its earlier pending bank version" if pending.bank_continuity is not None else ""
     if pending.transfer_partner_id is not None:
         return (
-            "This removes the missing pending transaction and unlinks the other "
-            "account's transfer."
+            f"This removes the missing pending transaction{suffix}"
+            f"{',' if suffix else ''} and unlinks the other account's transfer."
         )
     if anchor.id != pending.id and anchor.transfer_partner_id is not None:
         return (
-            "This removes the missing pending bank transaction. The surviving "
-            "manual transfer remains linked."
+            f"This removes the missing pending bank transaction{suffix}. "
+            "The surviving manual transfer remains linked."
         )
-    return "This removes the missing pending transaction."
+    return f"This removes the missing pending transaction{suffix}."
 
 
 def default_selections(policy: dict):
     pending_effective = policy["pending_effective"]
     if policy["cleared_effective"] is None:
         return {"payee": "pending", "transfer": "pending", "category": "pending", "memo": "pending", "flag": "pending"}
-    cleared_effective = policy["cleared_effective"]
     if policy["transfer"]:
         owner = policy["owner"] or ("pending" if pending_effective["transfer_account_id"] is not None else "cleared")
         return {"payee": policy["preferred_payee"], "transfer": owner, "category": "pending" if pending_effective["category"]["category_assigned"] or pending_effective["category"]["allocations"] else "cleared", "memo": "pending" if pending_effective["memo"] else "cleared", "flag": "pending" if pending_effective["flag"] is not None else "cleared"}
@@ -478,6 +482,8 @@ def resolve(
 def disappear(
     db: Session, pending_id: int, token: str, cleared_id: int | None = None
 ) -> None:
+    from app.services import bank_continuity
+
     pending, cleared = _pair(db, pending_id, cleared_id)
     candidate = cleared or _recommend(db, pending)[0]
     if _token(db, pending, candidate) != token:
@@ -487,17 +493,21 @@ def disappear(
             409,
         )
 
+    member_ids = bank_continuity.members(db, pending.id)
+    chain_rows = list(db.scalars(select(Transaction).where(Transaction.id.in_(member_ids))).all())
     for relation in db.scalars(
         select(TransactionMatch).where(
-            (TransactionMatch.feed_transaction_id == pending.id)
-            | (TransactionMatch.history_transaction_id == pending.id)
+            (TransactionMatch.feed_transaction_id.in_(member_ids))
+            | (TransactionMatch.history_transaction_id.in_(member_ids))
         )
     ).all():
         db.delete(relation)
-    if pending.transfer_partner_id is not None:
-        transfer_links.unlink(db, pending)
+    for row in chain_rows:
+        if row.transfer_partner_id is not None:
+            transfer_links.unlink(db, row)
     account_id = pending.account_id
-    db.delete(pending)
+    for row in chain_rows:
+        db.delete(row)
     db.flush()
     reconcile_inferred(db, {account_id})
     db.flush()

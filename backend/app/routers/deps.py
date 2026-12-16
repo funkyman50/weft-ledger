@@ -9,26 +9,24 @@ from app.services.ledger_history import PageRequest, write_context
 
 def _header_context(request: Request) -> PageRequest | None:
     headers = request.headers
-    values = {
-        "session": headers.get("X-Ledger-Session"),
-        "request_id": headers.get("X-Ledger-Request"),
-        "sequence": headers.get("X-Ledger-Sequence"),
-        "epoch": headers.get("X-Ledger-Epoch"),
-    }
-    if not any(values.values()):
+    session_value = headers.get("X-Ledger-Session")
+    request_id = headers.get("X-Ledger-Request")
+    sequence_raw = headers.get("X-Ledger-Sequence")
+    epoch = headers.get("X-Ledger-Epoch")
+    if not any((session_value, request_id, sequence_raw, epoch)):
         return None
-    if not all(values.values()):
+    if not (session_value and request_id and sequence_raw and epoch):
         raise AppError("history_metadata_invalid", "Ledger history request metadata is incomplete.", 422)
     try:
-        UUID(values["session"])
-        UUID(values["request_id"])
-        sequence = int(values["sequence"])
-        UUID(values["epoch"])
+        UUID(session_value)
+        UUID(request_id)
+        sequence = int(sequence_raw)
+        UUID(epoch)
     except (ValueError, TypeError) as error:
         raise AppError("history_metadata_invalid", "Ledger history request metadata is invalid.", 422) from error
     if sequence <= 0:
         raise AppError("history_metadata_invalid", "Ledger history sequence must be positive.", 422)
-    return PageRequest(session=values["session"], request_id=values["request_id"], sequence=sequence, epoch=values["epoch"])
+    return PageRequest(session=session_value, request_id=request_id, sequence=sequence, epoch=epoch)
 
 
 def _get_db(request: Request, *, command: bool):

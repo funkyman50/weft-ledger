@@ -1,5 +1,5 @@
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -215,6 +215,7 @@ def refresh_item(db: Session, account_id: int, client_factory: Callable[[], Plai
     if link is None:
         raise AppError("plaid_account_not_connected", "This account is not connected to a bank.", 409)
     item = db.get(PlaidItem, link.plaid_item_id)
+    assert item is not None
     account_ids = sorted(db.scalars(select(PlaidAccountLink.account_id).where(PlaidAccountLink.plaid_item_id == item.id)).all())
     institution, access_token_enc = item.institution, item.access_token_enc
     client = client_factory()
@@ -269,8 +270,8 @@ _ISSUE_MESSAGES = {
 def _issue(
     kind: str,
     *,
-    account_ids: list[int] | set[int] = (),
-    missing_account_ids: list[int] | set[int] = (),
+    account_ids: Iterable[int] = (),
+    missing_account_ids: Iterable[int] = (),
     message: str | None = None,
 ) -> dict:
     return {
@@ -659,7 +660,8 @@ def _apply_fetched_item(
     for raw in fetched.added:
         if raw.get("pending") and raw.get("transaction_id") in removed_provider_ids:
             continue
-        account_id = links.get(raw.get("account_id"))
+        raw_account_id = raw.get("account_id")
+        account_id = links.get(raw_account_id) if isinstance(raw_account_id, str) else None
         if account_id:
             transaction, changed = _apply(db, raw, account_id, removed_manual_clearances, resolver)
             changed_transaction_ids.add(transaction.id)
@@ -668,7 +670,8 @@ def _apply_fetched_item(
     for raw in fetched.modified:
         if raw.get("pending") and raw.get("transaction_id") in removed_provider_ids:
             continue
-        account_id = links.get(raw.get("account_id"))
+        raw_account_id = raw.get("account_id")
+        account_id = links.get(raw_account_id) if isinstance(raw_account_id, str) else None
         if account_id:
             transaction, changed = _apply(db, raw, account_id, removed_manual_clearances, resolver)
             changed_transaction_ids.add(transaction.id)

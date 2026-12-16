@@ -4,8 +4,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.errors import AppError
-from app.models import Account, Category, LoanDetails
-from app.schemas import LoanResolve, SingleCategorization, SplitCategorization, TransactionCreate
+from app.models import Account, Category, LoanDetails, Transaction
+from app.schemas import LoanResolve, SingleCategorization, SplitCategorization, TransactionAllocationInput, TransactionCreate
 from app.services import ledger
 from app.services import transaction_matching as matching
 from app.services import ledger_projection as projection
@@ -98,7 +98,7 @@ def resolve(db: Session, account_id: int, payload: LoanResolve) -> dict:
         if len(parts) == 1
         else SplitCategorization(
             kind="split",
-            allocations=[{"category_id": category_id, "amount_cents": amount, "memo": ""} for category_id, amount in parts],
+            allocations=[TransactionAllocationInput(category_id=category_id, amount_cents=amount, memo="") for category_id, amount in parts],
         )
     )
     txn = ledger.create_manual_transaction(
@@ -114,4 +114,6 @@ def resolve(db: Session, account_id: int, payload: LoanResolve) -> dict:
     db.flush()
     if _difference(db, account) != 0:
         raise AppError("loan_difference_unresolved", "The charge did not balance this account. Nothing was saved.", 409)
-    return projection.row(db, projection.resolve_relationship(db, txn).parent)
+    parent = projection.resolve_relationship(db, txn).parent
+    assert isinstance(parent, Transaction)
+    return projection.row(db, parent)

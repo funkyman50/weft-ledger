@@ -1,6 +1,6 @@
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from itertools import batched
-from typing import TypedDict
+from typing import Any, TypedDict
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -29,7 +29,7 @@ def load(
     db: Session, transaction_ids: Iterable[int]
 ) -> dict[int, list[TransactionAllocation]]:
     identifiers = list(dict.fromkeys(transaction_ids))
-    loaded = {identifier: [] for identifier in identifiers}
+    loaded: dict[int, list[TransactionAllocation]] = {identifier: [] for identifier in identifiers}
     for batch in batched(identifiers, SQL_ID_BATCH_SIZE):
         rows = db.scalars(
             select(TransactionAllocation)
@@ -64,7 +64,7 @@ def snapshot(transaction: Transaction, rows: list[TransactionAllocation]) -> Cat
     }
 
 
-def semantic(snapshot_value: dict) -> tuple:
+def semantic(snapshot_value: Mapping[str, Any]) -> tuple:
     return (
         snapshot_value["category_assigned"],
         snapshot_value["category_id"],
@@ -183,17 +183,17 @@ def replace(
             db.delete(row)
     db.flush()
     for position, item in enumerate(desired["allocations"]):
-        row = rows_by_id.get(item.get("id"))
-        if row is None:
-            row = TransactionAllocation(
+        allocation = rows_by_id.get(item.get("id"))
+        if allocation is None:
+            allocation = TransactionAllocation(
                 transaction_id=transaction.id, position=position
             )
-            db.add(row)
-        row.position = position
-        row.category_id = item["category_id"]
-        row.memo = item["memo"]
-        row.amount_cents = item["amount_cents"]
-        row.unassigned = item["unassigned"]
+            db.add(allocation)
+        allocation.position = position
+        allocation.category_id = item["category_id"]
+        allocation.memo = item["memo"]
+        allocation.amount_cents = item["amount_cents"]
+        allocation.unassigned = item["unassigned"]
     transaction.category_id = None
     transaction.category_assigned = True
     db.flush()

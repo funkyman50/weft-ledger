@@ -4,6 +4,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 (cd backend && uv run --frozen python -m compileall -q app)
+uvx ruff==0.16.4 check backend/app backend/tests scripts/ weft
+uv run --directory backend --frozen --with mypy==2.4.1 mypy --config-file ../mypy.ini app
+python3 scripts/check_invariants.py
 (cd backend && uv run --frozen python -m unittest discover -s tests)
 (cd frontend && npm ci --no-audit --no-fund && npm run lint && npm run build -- --outDir ../backend/app/static --emptyOutDir)
 

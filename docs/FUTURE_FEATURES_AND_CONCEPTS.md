@@ -126,7 +126,7 @@ Source-traced cleanup leads remain unapproved. Require evidence that consolidati
 
 ### Shared UI consistency
 
-The [dialog library](DIALOG_LIBRARY.md#lists-and-comparisons) owns shared comparison source choices and the retained conversion density variant. Specialized picker focus, option eligibility and domain decisions remain separate. `FilterSelect` moves option focus and wraps; register pickers keep search-box focus and do not wrap. Rejected alternatives: a universal dropdown, a shared search-field component, a shared inline-error class, and a generic form, confirmation, retry or popup-lifecycle controller. Repeated markup alone did not establish shared behavior. Child-table changes resize through an observer on a later frame; loading and scheduled-pane transitions measure before paint. This is a source-traced timing limit, not a reproduced visual defect.
+The [shared dialog rules](contract/register.md#shared-dialogs-and-focus) and `TransactionComparison` own shared comparison source choices and the retained conversion density variant. Specialized picker focus, option eligibility and domain decisions remain separate. `FilterSelect` moves option focus and wraps; register pickers keep search-box focus and do not wrap. Rejected alternatives: a universal dropdown, a shared search-field component, a shared inline-error class, and a generic form, confirmation, retry or popup-lifecycle controller. Repeated markup alone did not establish shared behavior. Child-table changes resize through an observer on a later frame; loading and scheduled-pane transitions measure before paint. This is a source-traced timing limit, not a reproduced visual defect.
 
 ### Measured responsiveness
 
@@ -195,6 +195,7 @@ A feed with balance updates but no corresponding transaction history may need a 
 - Verify Balance-header announcements with assistive technology. The header and its focusable note share an `aria-description` in [LedgerTable.tsx](../frontend/src/features/ledger/LedgerTable.tsx); repetition is source-traced, not reproduced.
 - Optionally reveal the preselected Payee when picker Edit opens management. The panel loads, but a late-alphabet list item can remain below view. This is a source-traced suggestion.
 - Statement reconciliation could compare the cleared register balance with a supplied statement balance and save a checkpoint. Transaction review remains separate.
+- Delayed follow-up syncs after Plaid connection repair: an immediate post-repair check sync can run before Plaid finishes pulling updated posted rows, so reusing the delayed follow-up sync mechanism used by Refresh could reduce missed updates.
 
 ### Later platform work
 

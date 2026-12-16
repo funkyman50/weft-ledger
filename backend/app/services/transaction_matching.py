@@ -1,16 +1,18 @@
 import hashlib
 import json
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 from itertools import batched
+from typing import Any
 
 from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session, contains_eager
 
 from app.db import SQL_ID_BATCH_SIZE
 from app.errors import AppError
-from app.models import Account, BankContinuity, Payee, Transaction, TransactionMatch
+from app.models import BankContinuity, Payee, Transaction, TransactionMatch
 from app.schemas import TransactionMatchContext, TransactionMatchCreate
 from app.services import (
     candidate_paging,
@@ -125,7 +127,7 @@ def candidate_distance(
     return abs((left.date - right.date).days)
 
 
-def amounts_match(session: Session, bank: Transaction, plan: Transaction, *, facts: dict[int, dict] | None = None) -> bool:
+def amounts_match(session: Session, bank: Transaction, plan: Transaction, *, facts: dict[int, ledger_projection.EffectiveFacts] | None = None) -> bool:
     if bank.amount_cents == plan.amount_cents:
         return True
     if (
@@ -158,7 +160,7 @@ def default_sources(db: Session, planned: Transaction) -> dict[str, str]:
     return default_sources_from_facts(ledger_projection.effective_facts(db, planned))
 
 
-def default_sources_from_facts(facts: dict) -> dict[str, str]:
+def default_sources_from_facts(facts: Mapping[str, Any]) -> dict[str, str]:
     category = facts["category"]
     return {
         "payee_source": "history",
@@ -171,7 +173,7 @@ def default_sources_from_facts(facts: dict) -> dict[str, str]:
 
 
 def _unique_closest_keys(edges: list[dict], endpoint: str) -> set[str]:
-    groups = {}
+    groups: dict[Any, list[dict]] = {}
     for edge in edges:
         groups.setdefault(edge[endpoint], []).append(edge)
     selected = set()
@@ -251,7 +253,7 @@ def _eligible(
     planned_facts = {row.id: matching_facts(row, row.payee_id) for row in planned}
     planned_by_amount: dict[int, list[Transaction]] = {}
     tolerant = [plan for plan in planned if plan.match_tolerance_cents > 0]
-    effective = {}
+    effective: dict[int, ledger_projection.EffectiveFacts] = {}
     for plan in planned:
         planned_by_amount.setdefault(plan.amount_cents, []).append(plan)
     pairs = []
@@ -270,6 +272,7 @@ def _eligible(
                 bank_evidence = matching_facts(bank, effective[bank.id]["payee_id"])
                 plan_evidence = matching_facts(plan, effective[plan.id]["payee_id"])
             evidence = candidate_evidence(bank_evidence, plan_evidence, allow_amount_difference=True)
+            assert evidence is not None
             pairs.append((bank, plan, evidence))
     return pairs
 
@@ -294,8 +297,8 @@ def _pair(
 
 def transfer_match_policy(
     session: Session,
-    feed_facts: dict,
-    history_facts: dict,
+    feed_facts: Mapping[str, Any],
+    history_facts: Mapping[str, Any],
     feed_partner_id: int | None,
     history_partner_id: int | None,
 ) -> dict:
@@ -392,7 +395,7 @@ def _dismissed_pairs(session: Session, account_id: int) -> dict:
     associations = session.scalars(select(BankContinuity).join(
         Transaction, BankContinuity.source_transaction_id == Transaction.id,
     ).where(Transaction.account_id == account_id, BankContinuity.state == "active")).all()
-    neighbors = {}
+    neighbors: dict[int, set[int]] = {}
     for record in associations:
         neighbors.setdefault(record.source_transaction_id, set()).add(record.target_transaction_id)
         neighbors.setdefault(record.target_transaction_id, set()).add(record.source_transaction_id)
@@ -431,10 +434,10 @@ def match_context(session: Session, plaid: Transaction, planned: Transaction, re
 
     representative = ledger_projection.current_representative(session, plaid) or plaid
     token = context_token(session, plaid, planned)
-    return TransactionMatchContext(
-        representative=ledger_projection.row(session, representative),
-        transfer=transfers.inspect_relationship(session, representative),
-        unmatch_action={
+    return TransactionMatchContext.model_validate({
+        "representative": ledger_projection.row(session, representative),
+        "transfer": transfers.inspect_relationship(session, representative),
+        "unmatch_action": {
             "kind": "match", "id": relation.id,
             "source_id": plaid.id, "target_id": planned.id,
             "source_label": transfers.relationship_label(plaid), "target_label": "Manual" if planned.source == "manual" else "Yours",
@@ -446,20 +449,20 @@ def match_context(session: Session, plaid: Transaction, planned: Transaction, re
                 + "This pair remains rejected unless you explicitly match it."
             ),
         } if relation and relation.state == "matched" else None,
-        context_token=token,
-        fixed_fields=["transfer"] if owner is not None else [],
-        blocking_reason=blocking_reason,
-        id=relation.id if relation else None,
-        selections=selections,
-        feed=ledger_projection.source_row(session, plaid),
-        history=history_comparison_row(session, planned) if not relation or relation.state != "matched" else ledger_projection.source_row(session, planned),
-        rationale=(
+        "context_token": token,
+        "fixed_fields": ["transfer"] if owner is not None else [],
+        "blocking_reason": blocking_reason,
+        "id": relation.id if relation else None,
+        "selections": selections,
+        "feed": ledger_projection.source_row(session, plaid),
+        "history": history_comparison_row(session, planned) if not relation or relation.state != "matched" else ledger_projection.source_row(session, planned),
+        "rationale": (
             "This accepted match presents Plaid date, amount, status, and source."
             + (" " + tolerance_rationale(plaid, planned) if plaid.amount_cents != planned.amount_cents else "")
             if relation and relation.state == "matched"
             else matching_rationale(session, plaid, planned)
         ),
-    )
+    })
 
 
 def provider_transfer_evidence(bank: Transaction, account_types: tuple[str, str]) -> bool:
@@ -558,14 +561,14 @@ def reconcile(
         for bank, plan, evidence in unique:
             count = candidate_counts[bank.id] if bank.amount_cents == plan.amount_cents else tolerant_counts[bank.id]
             peers = peer_counts[plan.id] if bank.amount_cents == plan.amount_cents else tolerant_peers[plan.id]
-            relation = session.scalar(
+            existing_relation = session.scalar(
                 select(TransactionMatch).where(
                     TransactionMatch.feed_transaction_id == bank.id,
                     TransactionMatch.history_transaction_id == plan.id,
                 )
             )
-            created = relation is None
-            relation = relation or _pair(session, bank, plan)
+            created = existing_relation is None
+            relation = existing_relation or _pair(session, bank, plan)
             if relation.state == "dismissed":
                 continue
             transfer_valid = True
@@ -595,7 +598,8 @@ def reconcile(
                     mirrored.extend(filter(None, [_mirror_partner(session, plan, bank.amount_cents)]))
                     session.flush()
                     bank_amount_changed(session, bank, plan.amount_cents)
-                    sources["category_source"] = relation.category_source
+                    if relation.category_source is not None:
+                        sources["category_source"] = relation.category_source
                 decisions.append(Decision("automatic"))
                 record_lifecycle(session, "manual_matching", "matched", "mutual_closest" if bank.amount_cents == plan.amount_cents else "schedule_tolerance", account_id=account_id, transaction_id=bank.id, candidate_id=plan.id, relationship_id=relation.id, date_distance=evidence.date_distance, candidate_count=count, peer_count=peers, amount_equal=bank.amount_cents == plan.amount_cents, clearance_handoff=clearance_handoff, **sources)
             elif created or relation.state != "suggested":
@@ -749,13 +753,13 @@ def promote_returning_identity(session: Session, identity: Transaction, replacem
 
 
 def apply_match(session: Session, bank: Transaction, history: Transaction, choices: dict[str, str]) -> TransactionMatch:
-    from app.services import ledger
-
     if ledger_projection.active_match_for(session, bank) is not None:
         raise AppError("match_conflict", "A transaction is already matched.", 409)
     prior = ledger_projection.active_match_for(session, history)
     if prior is not None:
-        relation = replace_bank_side(session, history, bank, choices)
+        replaced = replace_bank_side(session, history, bank, choices)
+        assert replaced is not None
+        relation = replaced
     else:
         relation = _pair(session, bank, history)
         for field in ledger_projection.SOURCE_FIELDS:
@@ -825,7 +829,7 @@ def finder_context(session: Session, source_id: int, scope: str, candidate_id: i
         amount_filter = or_(amount_filter, (Transaction.source == "manual") & (Transaction.match_tolerance_cents > 0) & (func.abs(Transaction.amount_cents - source.amount_cents) <= Transaction.match_tolerance_cents))
     elif source.source == "manual" and source.feed_historical_at is None and source.match_tolerance_cents > 0:
         amount_filter = Transaction.amount_cents.between(source.amount_cents - source.match_tolerance_cents, source.amount_cents + source.match_tolerance_cents)
-    effective = {}
+    effective: dict[int, ledger_projection.EffectiveFacts] = {}
     eligible_rows = session.scalars(select(Transaction).where(
         Transaction.account_id == source.account_id,
         Transaction.source.in_(("manual", "plaid")),

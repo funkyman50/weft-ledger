@@ -1,5 +1,6 @@
 import hashlib
 import json
+from collections.abc import Sequence
 from itertools import batched
 
 from sqlalchemy import select
@@ -78,7 +79,7 @@ def _connections(db: Session, account_ids: set[int]) -> dict[int, dict]:
     }
 
 
-def _serialize_accounts(db: Session, accounts: list[Account]) -> list[dict]:
+def _serialize_accounts(db: Session, accounts: Sequence[Account]) -> list[dict]:
     if not accounts:
         return []
     account_ids = {account.id for account in accounts}
@@ -88,7 +89,7 @@ def _serialize_accounts(db: Session, accounts: list[Account]) -> list[dict]:
     result = []
     for account in accounts:
         connection = connections.get(account.id)
-        balance_values = balances[account.id]
+        balance_values: dict[str, int | None] = dict(balances[account.id])
         if connection and account.starting_balance_initialized_at is None:
             balance_values = {
                 **balance_values,
@@ -460,10 +461,16 @@ def deletion_preview(db: Session, account_id: int) -> dict:
         len(state["item_mappings"][link.plaid_item_id]) == 1
         for link in state["links"]
     )
+    rules = []
+    for index, rule in enumerate(payees.stored_rules(db)):
+        if rule in state["rules"]:
+            payee = db.get(Payee, rule.payee_id)
+            assert payee is not None
+            rules.append({"id": rule.id, "position": index + 1, "payee_name": payee.name})
     return {
         "preview_token": _deletion_token(db, account, state),
         "removed_transaction_count": len(state["target_rows"]),
-        "rules": [{"id": rule.id, "position": index + 1, "payee_name": db.get(Payee, rule.payee_id).name} for index, rule in enumerate(payees.stored_rules(db)) if rule in state["rules"]],
+        "rules": rules,
         "schedules": schedules.affected_summary(db, state["schedules"]),
         "surviving_transfer_transaction_count": len(state["incoming_rows"]),
         "plaid_item_effect": (

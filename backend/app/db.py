@@ -6,14 +6,15 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from sqlalchemy import create_engine, event, text
-from sqlalchemy.orm import Session, declarative_base, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app import schema_admission
 
 # History queries bind each ID up to three times; stay below 999 including fixed parameters.
 SQL_ID_BATCH_SIZE = 300
 
-Base = declarative_base()
+class Base(DeclarativeBase):
+    pass
 CATEGORY_SEED_SQL = Path(__file__).with_name("category_seeds.sql").read_text()
 
 

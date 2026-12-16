@@ -35,6 +35,7 @@ Use the section index to find the rules affected by a task. Read their complete 
     - [Transaction context menu](contract/register.md#transaction-context-menu)
   - [CSV export](contract/register.md#csv-export)
   - [Shared action controls](contract/register.md#shared-action-controls)
+    - [Shared dialogs and focus](contract/register.md#shared-dialogs-and-focus)
 - [Splits and multi-apply](contract/splits-and-multi-apply.md)
   - [Split-category transactions](contract/splits-and-multi-apply.md#split-category-transactions)
   - [Multi-apply](contract/splits-and-multi-apply.md#multi-apply)

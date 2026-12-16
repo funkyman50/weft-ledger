@@ -121,7 +121,7 @@ def _reference_image(connection, transactions, allocations, schedules=(), relati
 
 def _graph(connection, seeds: set[int], schedule_ids=()) -> dict:
     ids = {identifier for identifier in seeds if identifier is not None}
-    previous = set()
+    previous: set[int] = set()
     while ids != previous:
         previous = set(ids)
         if not ids:

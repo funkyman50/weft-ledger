@@ -2,6 +2,7 @@ import csv
 import io
 import re
 import zipfile
+from collections.abc import Sequence
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -53,7 +54,7 @@ def _amount_columns(cents: int) -> list[str]:
     return [_amount(cents), _amount(-cents) if cents < 0 else "", _amount(cents) if cents >= 0 else ""]
 
 
-def _account_identity(accounts: list[Account]) -> str:
+def _account_identity(accounts: Sequence[Account]) -> str:
     if len(accounts) > 1:
         return "multiple-accounts"
     return re.sub(r"[^A-Za-z0-9._-]+", "-", accounts[0].name.strip()).strip("-.") or f"account-{accounts[0].id}"
@@ -115,7 +116,7 @@ def csv_export(
     context = ledger_projection.projection_lookups(db)
     projection = ledger_projection.parent_projection(db, set(account_ids), lookups=context)
     rows = [item[2] for item in projection.values()]
-    by_account = {identifier: [] for identifier in account_ids}
+    by_account: dict[int, list[dict]] = {identifier: [] for identifier in account_ids}
     for row in rows:
         row["running_balance_cents"] = None
         by_account[row["account_id"]].append(row)
@@ -201,12 +202,12 @@ def scheduled_csv_export(db: Session, account_ids: list[int]) -> tuple[str, str]
         category = db.get(Category, schedule.category_id) if schedule.category_id else None
         parent = db.get(Category, category.parent_id) if category and category.parent_id else None
         payee = db.get(Payee, schedule.payee_id)
-        destination = all_accounts.get(schedule.transfer_account_id)
+        destination = all_accounts.get(schedule.transfer_account_id) if schedule.transfer_account_id is not None else None
         writer.writerow([
             schedule.id, _text(all_accounts[schedule.account_id].name), schedule.frequency,
             schedule.next_date.isoformat(), schedule.end_date.isoformat() if schedule.end_date else "", schedule.anchor_day,
             _text(payee.name if payee else None), _text(_category(parent.name if parent else category.name if category else None)),
-            _text(category.name if parent else ""), _text(schedule.memo), *_amount_columns(schedule.amount_cents),
+            _text(category.name if parent and category else ""), _text(schedule.memo), *_amount_columns(schedule.amount_cents),
             _amount(schedule.match_tolerance_cents), _text(destination.name if destination else None),
             "Yes" if reasons[schedule.id] else "No", _text(reasons[schedule.id]),
         ])

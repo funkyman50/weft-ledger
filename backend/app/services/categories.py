@@ -87,7 +87,7 @@ def category_out(
 
 
 def _usage_by_category(db: Session, category_ids: set[int]) -> dict[int, set[int]]:
-    usage = {category_id: set() for category_id in category_ids}
+    usage: dict[int, set[int]] = {category_id: set() for category_id in category_ids}
     if not category_ids:
         return usage
     for category_id, transaction_id in db.execute(
@@ -127,15 +127,17 @@ def rule_references(db: Session, category_ids: set[int]) -> list[dict]:
 def list_categories(db: Session) -> list[dict]:
     categories = list(db.scalars(select(Category)).all())
     usage = _usage_by_category(db, {category.id for category in categories})
-    schedule_usage = dict(
-        db.execute(
+    schedule_usage: dict[int, int] = {
+        category_id: count
+        for category_id, count in db.execute(
             select(ScheduledTransaction.category_id, func.count())
             .where(ScheduledTransaction.category_id.is_not(None))
             .group_by(ScheduledTransaction.category_id)
         ).all()
-    )
+        if category_id is not None
+    }
     from app.models import Payee, PayeeRule
-    rule_usage = {category.id: [] for category in categories}
+    rule_usage: dict[int, list[dict[str, object]]] = {category.id: [] for category in categories}
     all_rules = db.execute(
         select(PayeeRule, Payee.name).join(Payee).order_by(PayeeRule.position)
     ).all()
@@ -263,6 +265,8 @@ def update_category(db: Session, category_id: int, payload: CategoryUpdate) -> N
             raise AppError(
                 "category_update_invalid", "Parent categories cannot be moved", 422
             )
+        if payload.parent_id is None:
+            raise AppError("category_parent_invalid", "Parent category not found", 422)
         _active_parent(db, payload.parent_id)
     name, name_key = (
         _name(payload.name)
@@ -298,7 +302,7 @@ def delete_category(db: Session, category_id: int, payload: CategoryDelete) -> N
                 422,
             )
         try:
-            destination = require_assignable(db, payload.destination_id)
+            require_assignable(db, payload.destination_id)
         except AppError:
             raise AppError(
                 "category_destination_invalid",

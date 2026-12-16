@@ -1,10 +1,10 @@
 import hashlib
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Set as AbstractSet
 from dataclasses import dataclass, field
 from itertools import batched
 from datetime import date, datetime, timedelta, timezone
-from typing import Literal, NamedTuple, TypedDict
+from typing import Any, Generic, Literal, NamedTuple, TypedDict, TypeVar, overload
 
 from sqlalchemy import inspect, or_, select
 from sqlalchemy.orm import Session, defer, joinedload, load_only
@@ -17,7 +17,6 @@ from app.models import (
     BankContinuity,
     AutomaticTransferLink,
     Category,
-    Payee,
     PlaidAccountLink,
     ScheduledTransaction,
     Transaction,
@@ -44,22 +43,25 @@ class _BalanceSource(NamedTuple):
     transfer_partner_id: int | None
 
 
+RowT = TypeVar("RowT", Transaction, Transaction | _BalanceSource)
+
+
 @dataclass(frozen=True)
-class RowRelationship:
+class RowRelationship(Generic[RowT]):
     relation: TransactionMatch | None
-    parent: Transaction | _BalanceSource | None
-    anchor: Transaction | _BalanceSource
+    parent: RowT | None
+    anchor: RowT
     suggestion: TransactionMatch | None = None
 
 
 class EffectiveFacts(TypedDict):
     owners: dict[str, Transaction]
-    payee_id: int | None
+    payee_id: int
     transfer_account_id: int | None
     category: allocations.CategorySnapshot
     memo: str
     flag: str | None
-    relationship: RowRelationship
+    relationship: RowRelationship[Transaction]
 
 
 @dataclass
@@ -71,7 +73,7 @@ class ProjectionContext:
     linked_account_ids: set[int]
     now: datetime = field(default_factory=lambda: datetime.now())
     partners: list[Transaction] = field(default_factory=list)
-    partner_relationships: dict[int, RowRelationship] = field(default_factory=dict)
+    partner_relationships: dict[int, RowRelationship[Transaction]] = field(default_factory=dict)
     automatic_links: dict[int, AutomaticTransferLink] = field(default_factory=dict)
     payee_predecessors: dict[int, list[Transaction]] | None = None
 
@@ -109,7 +111,7 @@ def _resolve_relationship(transaction, stored, now=None):
 
 
 def _stored_relationships(db: Session, identifiers: Iterable[int], states: tuple[str, ...], *, defer_provider_payload=False):
-    relations = {}
+    relations: dict[int, TransactionMatch] = {}
     sources = [joinedload(TransactionMatch.feed_transaction), joinedload(TransactionMatch.history_transaction)]
     if defer_provider_payload:
         sources = [source.defer(Transaction.plaid_raw) for source in sources]
@@ -129,19 +131,33 @@ def _stored_relationships(db: Session, identifiers: Iterable[int], states: tuple
     return sorted(relations.values(), key=lambda relation: (relation.state != "matched", relation.id))
 
 
-def resolve_relationships(db: Session, transactions, *, defer_provider_payload=False, now=None) -> dict[int, RowRelationship]:
-    transactions = list(transactions)
-    relations = _stored_relationships(db, (row.id for row in transactions), ("suggested", "matched"), defer_provider_payload=defer_provider_payload)
-    preferred = {}
+@overload
+def resolve_relationships(
+    db: Session, transactions: Iterable[Transaction], *, defer_provider_payload: bool = False, now: datetime | None = None,
+) -> dict[int, RowRelationship[Transaction]]: ...
+
+
+@overload
+def resolve_relationships(
+    db: Session, transactions: Iterable[_BalanceSource], *, defer_provider_payload: bool = False, now: datetime | None = None,
+) -> dict[int, RowRelationship[Transaction | _BalanceSource]]: ...
+
+
+def resolve_relationships(
+    db: Session, transactions: Iterable[Transaction] | Iterable[_BalanceSource], *, defer_provider_payload: bool = False, now: datetime | None = None,
+) -> dict[int, Any]:
+    rows: list[Transaction | _BalanceSource] = list(transactions)
+    relations = _stored_relationships(db, (row.id for row in rows), ("suggested", "matched"), defer_provider_payload=defer_provider_payload)
+    preferred: dict[int, TransactionMatch] = {}
     for relation in relations:
         preferred.setdefault(relation.feed_transaction_id, relation)
         preferred.setdefault(relation.history_transaction_id, relation)
-    owners = {row.id: row for row in transactions if isinstance(row, Transaction)}
+    owners = {row.id: row for row in rows if isinstance(row, Transaction)}
     if owners:
         owners.update((relation.feed_transaction_id, relation.feed_transaction) for relation in relations)
         owners.update((relation.history_transaction_id, relation.history_transaction) for relation in relations)
         for _ in range(2):
-            incoming = {}
+            incoming: dict[int, BankContinuity] = {}
             loader = joinedload(BankContinuity.source_transaction)
             if defer_provider_payload:
                 loader = loader.defer(Transaction.plaid_raw)
@@ -156,29 +172,29 @@ def resolve_relationships(db: Session, transactions, *, defer_provider_payload=F
                 break
     return {
         transaction.id: _resolve_relationship(transaction, preferred.get(transaction.id), now)
-        for transaction in transactions
+        for transaction in rows
     }
 
 
-def resolve_relationship(db: Session, transaction: Transaction) -> RowRelationship:
+def resolve_relationship(db: Session, transaction: Transaction) -> RowRelationship[Transaction]:
     return resolve_relationships(db, [transaction])[transaction.id]
 
 
 def current_representative(db: Session, transaction: Transaction, *, now=None) -> Transaction | None:
     seen, account_id = set(), transaction.account_id
-    while transaction.id not in seen and transaction.account_id == account_id:
-        seen.add(transaction.id)
-        if transaction.feed_replacement_id is not None:
-            transaction = db.scalar(select(Transaction).where(Transaction.id == transaction.feed_replacement_id).options(defer(Transaction.plaid_raw)))
-            if transaction is None:
+    current: Transaction | None = transaction
+    while current is not None and current.id not in seen and current.account_id == account_id:
+        seen.add(current.id)
+        if current.feed_replacement_id is not None:
+            current = db.scalar(select(Transaction).where(Transaction.id == current.feed_replacement_id).options(defer(Transaction.plaid_raw)))
+            if current is None:
                 return None
             continue
-        parent = resolve_relationships(db, [transaction], now=now, defer_provider_payload=True)[transaction.id].parent
-        if parent is None or parent.id == transaction.id:
-            return transaction
-        transaction = parent
+        parent = resolve_relationships(db, [current], now=now, defer_provider_payload=True)[current.id].parent
+        if parent is None or parent.id == current.id:
+            return current
+        current = parent
     return None
-
 
 
 def _in_scope(transaction, relationship, scope, now=None):
@@ -193,6 +209,28 @@ def _in_scope(transaction, relationship, scope, now=None):
     return active or (scope == "all_sources" and excluded)
 
 
+@overload
+def _ledger_rows_and_relationships(
+    db: Session,
+    account_ids: set[int] | None,
+    scope: str = "active",
+    *,
+    row_type: Literal["full", "deferred"] = "full",
+    now: datetime | None = None,
+) -> tuple[list[Transaction], dict[int, RowRelationship[Transaction]]]: ...
+
+
+@overload
+def _ledger_rows_and_relationships(
+    db: Session,
+    account_ids: set[int] | None,
+    scope: str = "active",
+    *,
+    row_type: Literal["balance"],
+    now: datetime | None = None,
+) -> tuple[list[_BalanceSource], dict[int, RowRelationship[Transaction | _BalanceSource]]]: ...
+
+
 def _ledger_rows_and_relationships(
     db: Session,
     account_ids: set[int] | None,
@@ -200,33 +238,41 @@ def _ledger_rows_and_relationships(
     *,
     row_type: Literal["full", "deferred", "balance"] = "full",
     now: datetime | None = None,
-) -> tuple[list[Transaction | _BalanceSource], dict[int, RowRelationship]]:
-    query = select(Transaction)
+) -> tuple[list[Any], dict[int, Any]]:
     if row_type == "balance":
-        query = select(*(getattr(Transaction, name) for name in _BalanceSource._fields))
-    elif row_type == "deferred":
+        balance_query = select(*(getattr(Transaction, name) for name in _BalanceSource._fields))
+        balance_queries = [balance_query] if account_ids is None else [
+            balance_query.where(Transaction.account_id.in_(batch))
+            for batch in batched(sorted(account_ids), SQL_ID_BATCH_SIZE)
+        ]
+        sources: list[_BalanceSource] = []
+        for statement in balance_queries:
+            for values in db.execute(statement).all():
+                source = _BalanceSource(*values)
+                instance = db.identity_map.get((Transaction, (source.id,), None))
+                if instance is not None:
+                    loaded = inspect(instance).dict
+                    source = source._replace(**{
+                        name: loaded[name] for name in _BalanceSource._fields if name in loaded
+                    })
+                sources.append(source)
+        sources.sort(key=lambda row: row.id)
+        balance_relationships = resolve_relationships(db, sources, defer_provider_payload=True, now=now)
+        visible_sources = [row for row in sources if _in_scope(row, balance_relationships[row.id], scope, now)]
+        return visible_sources, balance_relationships
+
+    query = select(Transaction)
+    if row_type == "deferred":
         query = query.options(defer(Transaction.plaid_raw))
     queries = [query] if account_ids is None else [
         query.where(Transaction.account_id.in_(batch))
         for batch in batched(sorted(account_ids), SQL_ID_BATCH_SIZE)
     ]
-    rows = [
+    rows: list[Transaction] = [
         row
         for statement in queries
-        for row in (db.execute(statement).all() if row_type == "balance" else db.scalars(statement).all())
+        for row in db.scalars(statement).all()
     ]
-    if row_type == "balance":
-        sources = []
-        for values in rows:
-            source = _BalanceSource(*values)
-            instance = db.identity_map.get((Transaction, (source.id,), None))
-            if instance is not None:
-                loaded = inspect(instance).dict
-                source = source._replace(**{
-                    name: loaded[name] for name in _BalanceSource._fields if name in loaded
-                })
-            sources.append(source)
-        rows = sources
     rows.sort(key=lambda row: row.id)
     relationships = resolve_relationships(db, rows, defer_provider_payload=row_type != "full", now=now)
     visible = [row for row in rows if _in_scope(row, relationships[row.id], scope, now)]
@@ -316,7 +362,7 @@ def payee_reference_facts(db: Session, payee_ids: set[int], *, now: datetime | N
     originals = db.scalars(select(Transaction).where(
         Transaction.payee_id.in_(payee_ids),
     ).options(defer(Transaction.plaid_raw)).order_by(Transaction.id)).all()
-    facts = {identifier: {"groups": {}, "snapshots": []} for identifier in payee_ids}
+    facts: dict[int, dict[str, Any]] = {identifier: {"groups": {}, "snapshots": []} for identifier in payee_ids}
     memberships = {}
     relationships = resolve_relationships(db, originals, now=context.now, defer_provider_payload=True)
 
@@ -1200,7 +1246,7 @@ def payee_assignment_counts(db: Session, *, now: datetime | None = None) -> dict
     rows, relationships = _ledger_rows_and_relationships(
         db, None, row_type="deferred", now=now or datetime.now(),
     )
-    counts = {}
+    counts: dict[int, int] = {}
     for row in rows:
         payee_id = field_owner(row, relationships[row.id].relation, "payee").payee_id
         counts[payee_id] = counts.get(payee_id, 0) + 1
@@ -1338,16 +1384,16 @@ def contains_text(value: str | None, term: str | None) -> bool:
 
 def _matches_filters(
     transaction: Transaction,
-    relationship: RowRelationship,
+    relationship: RowRelationship[Transaction],
     filters: LedgerFilter,
     lookups: ProjectionContext,
     rows_by_transaction,
     *,
     start: date | None,
     end: date | None,
-    payee_ids: set[int],
-    category_values: set[int | str],
-    statuses: set[str],
+    payee_ids: AbstractSet[int],
+    category_values: AbstractSet[int | str],
+    statuses: AbstractSet[str],
 ) -> bool:
     if start and transaction.date < start or end and transaction.date > end:
         return False
@@ -1412,7 +1458,7 @@ def _filtered_transactions(
     lookups: ProjectionContext,
 ):
     account_ids = scope_account_ids(lookups, filters.account_id, filters.group_name)
-    account = lookups.accounts.get(filters.account_id)
+    account = lookups.accounts.get(filters.account_id) if filters.account_id is not None else None
     start, end = _range_bounds(filters.range, date.today())
     all_sources, relationships = _ledger_rows_and_relationships(
         db, account_ids,
@@ -1461,7 +1507,8 @@ def _context_facts(db: Session, account_id: int | None, group_name: str | None):
 
 
 def filter_choices(db: Session, account_id: int | None, group_name: str | None) -> dict:
-    payee_ids, category_values = set(), set()
+    payee_ids: set[int] = set()
+    category_values: set[str] = set()
     for snapshot, facts in _context_facts(db, account_id, group_name):
         payee_ids.add(facts["payee_id"])
         lines = snapshot["allocations"] or [{"unassigned": False, "category_id": snapshot["category_id"]}]
@@ -1511,7 +1558,7 @@ def read_page(
     lookups = projection_lookups(db)
     account, scope_counts, relationships, all_rows, filtered = _filtered_transactions(db, filters, lookups)
     projected_balances = {}
-    if account is not None and not account_requires_initialization(db, filters.account_id, context=lookups):
+    if account is not None and filters.account_id is not None and not account_requires_initialization(db, filters.account_id, context=lookups):
         projected_balances = {
             item["id"]: item["running_balance_cents"]
             for item in running_balance_projection([
@@ -1525,14 +1572,15 @@ def read_page(
             ])
         }
     active_count, excluded_count = scope_counts
-    pinned, history = [], []
+    pinned: list[Transaction] = []
+    history: list[Transaction] = []
     for item in filtered:
         retain = _pinned(item, relationships[item.id], item.account_id in lookups.linked_account_ids) or (
             item.source == "plaid" and item.status == "pending"
         )
         (pinned if retain else history).append(item)
     history.sort(key=lambda item: chronology_key(item.date, item.amount_cents, item.id, item.source), reverse=True)
-    if before_date is not None:
+    if before is not None:
         history = [
             item
             for item in history
@@ -1547,10 +1595,10 @@ def read_page(
     has_more = len(history) > limit
     oldest = page_history[-1] if page_history else None
     page_history.reverse()
-    shown = page_history
+    shown_txns = page_history
     if include_pinned:
-        shown += sorted(pinned, key=lambda item: chronology_key(item.date, item.amount_cents, item.id, item.source))
-    projection = project_rows(db, shown, relationships=relationships, lookups=lookups)
+        shown_txns += sorted(pinned, key=lambda item: chronology_key(item.date, item.amount_cents, item.id, item.source))
+    projection = project_rows(db, shown_txns, relationships=relationships, lookups=lookups)
     shown = [item[2] for item in projection.values()]
     for item in shown:
         item["running_balance_cents"] = projected_balances.get(item["id"])

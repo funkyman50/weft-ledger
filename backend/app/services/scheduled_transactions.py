@@ -68,6 +68,7 @@ def can_enter(db: Session, schedule: ScheduledTransaction) -> bool:
 
 def projection(db: Session, schedule: ScheduledTransaction) -> dict:
     source = db.get(Account, schedule.account_id)
+    assert source is not None
     payee = db.get(Payee, schedule.payee_id)
     category = db.get(Category, schedule.category_id) if schedule.category_id else None
     reason = pause_reason(db, schedule)
@@ -78,6 +79,7 @@ def projection(db: Session, schedule: ScheduledTransaction) -> dict:
 def mirror_projection(db: Session, schedule: ScheduledTransaction, destination: Account) -> dict:
     owner = db.get(Account, schedule.account_id)
     payee = db.get(Payee, schedule.payee_id)
+    assert owner is not None and payee is not None
     amount = -schedule.amount_cents
     return {**image(schedule), "account_id": destination.id, "amount_cents": amount, "match_tolerance_cents": 0,
             "transfer_account_id": owner.id, "category_id": None, "account_name": destination.name,
@@ -90,11 +92,15 @@ def _payee_assignment_snapshot(db: Session, payee_id: int) -> dict:
     definitions = db.scalars(select(ScheduledTransaction).where(
         ScheduledTransaction.payee_id == payee_id,
     ).order_by(ScheduledTransaction.next_date.desc(), ScheduledTransaction.id.desc())).all()
-    rows = [{
-        "id": row.id, "account_name": db.get(Account, row.account_id).name,
-        "date": row.next_date, "amount_cents": row.amount_cents,
-        "frequency": row.frequency, "memo": row.memo,
-    } for row in definitions]
+    rows = []
+    for row in definitions:
+        account = db.get(Account, row.account_id)
+        assert account is not None
+        rows.append({
+            "id": row.id, "account_name": account.name,
+            "date": row.next_date, "amount_cents": row.amount_cents,
+            "frequency": row.frequency, "memo": row.memo,
+        })
     identity = payees.out(db, payee, schedule_count=len(rows))
     return {
         "payee": identity, "rows": rows, "total_count": len(rows),
@@ -121,7 +127,9 @@ def assign_payee(db: Session, source_id: int, payload) -> None:
     if snapshot["preview_token"] != payload.preview_token or not identifiers <= {row["id"] for row in snapshot["rows"]}:
         raise AppError("payee_assignment_stale", "Schedules changed. Review the selection again.", 409)
     for identifier in identifiers:
-        db.get(ScheduledTransaction, identifier).payee_id = destination
+        schedule = db.get(ScheduledTransaction, identifier)
+        assert schedule is not None
+        schedule.payee_id = destination
     db.flush()
 
 
@@ -160,6 +168,7 @@ def list_schedules(db: Session, account_id: int | None = None, group_name: str |
     for schedule in db.scalars(select(ScheduledTransaction).where(ScheduledTransaction.transfer_account_id.is_not(None))):
         destination = target(db, schedule)
         owner = db.get(Account, schedule.account_id)
+        assert destination is not None and owner is not None
         duplicate_candidates.append({"id": schedule.id, "account_id": owner.id, "account_name": owner.name, "target_account_id": destination.id, "amount_cents": schedule.amount_cents})
         if pause_reason(db, schedule) or (account_ids is not None and destination.id not in account_ids):
             continue
@@ -214,7 +223,7 @@ def _validate(db: Session, payload: ScheduleDefinition, previous: ScheduledTrans
         raise AppError("schedule_date_invalid", "The next date must be tomorrow or later.", 422)
     if payload.end_date is not None and payload.end_date < payload.next_date:
         raise AppError("schedule_end_invalid", "The end date must be on or after the next date.", 422)
-    anchor = payload.anchor_day if previous is None and payload.anchor_day is not None else payload.next_date.day if changed_date else previous.anchor_day
+    anchor = payload.anchor_day if previous is None and payload.anchor_day is not None else payload.next_date.day if changed_date or previous is None else previous.anchor_day
     if previous and previous.frequency not in MONTH_INTERVALS and payload.frequency in MONTH_INTERVALS:
         anchor = payload.next_date.day
     if payload.frequency in MONTH_INTERVALS and payload.next_date.day != min(anchor, calendar.monthrange(payload.next_date.year, payload.next_date.month)[1]):
@@ -311,6 +320,7 @@ def _enter(db: Session, schedule: ScheduledTransaction, *, approved: bool) -> li
     destination = target(db, schedule)
     payee = db.get(Payee, schedule.payee_id)
     payees.require_assignable(db, schedule.payee_id)
+    assert payee is not None
     description = payee.name
     payload = TransactionCreate(account_id=schedule.account_id, date=schedule.next_date, payee_id=schedule.payee_id, transfer_account_id=schedule.transfer_account_id, memo=schedule.memo, amount_cents=schedule.amount_cents, categorization=SingleCategorization(kind="single", category_id=schedule.category_id))
     if destination:
@@ -328,7 +338,12 @@ def enter_now(db: Session, identifier: int, edit_token: str) -> dict:
     rows = _enter(db, schedule, approved=True)
     matching.reconcile(db, {row.account_id for row in rows}, allow_automatic=True, expire_stale=True, transaction_ids={row.id for row in rows})
     db.flush()
-    return {"rows": [ledger_projection.row(db, ledger_projection.resolve_relationship(db, row).parent) for row in rows]}
+    projected_rows = []
+    for row in rows:
+        parent = ledger_projection.resolve_relationship(db, row).parent
+        assert parent is not None
+        projected_rows.append(ledger_projection.row(db, parent))
+    return {"rows": projected_rows}
 
 
 def batch(db: Session, payload: ScheduleBatch) -> dict:
@@ -348,6 +363,7 @@ def batch(db: Session, payload: ScheduleBatch) -> dict:
                 values.append(_validate(db, ScheduleDefinition(**(definition | changes)), schedule))
             except AppError as error:
                 owner = db.get(Account, schedule.account_id)
+                assert owner is not None
                 raise AppError(error.code, f"{owner.name} · {schedule.next_date}: {error.message}", error.status, error.detail) from error
         memo = changes.get("memo")
         if memo and not payload.memo_overwrite_confirmed and any(schedule.memo and schedule.memo != memo for schedule in selected):
@@ -375,17 +391,20 @@ def recurring_draft(db: Session, identifier: int) -> dict:
     current = row["date"]
     anchor = current.day
     next_date = next_occurrence(current, "monthly", anchor)
-    while next_date <= date.today():
+    while next_date is not None and next_date <= date.today():
         next_date = next_occurrence(next_date, "monthly", anchor)
     return {"account_id": transaction.account_id, "next_date": next_date, "frequency": "monthly", "anchor_day": anchor, "payee_id": row["payee_id"], "transfer_account_id": row["transfer_account_id"], "category_id": row["category_id"], "memo": row["memo"], "amount_cents": row["amount_cents"], "match_tolerance_cents": 0, "end_date": None}
 
 
 def enter_due(db: Session) -> tuple[int, list[dict]]:
-    count, failed_dates, account_ids, transaction_ids = 0, {}, set(), set()
+    count = 0
+    failed_dates: dict[int, set[date]] = {}
+    account_ids: set[int] = set()
+    transaction_ids: set[int] = set()
     identifiers = list(db.scalars(select(ScheduledTransaction.id).where(ScheduledTransaction.next_date <= date.today()).order_by(ScheduledTransaction.next_date, ScheduledTransaction.id)))
     for identifier in identifiers:
         schedule = db.get(ScheduledTransaction, identifier)
-        if pause_reason(db, schedule):
+        if schedule is None or pause_reason(db, schedule):
             continue
         source_id = schedule.account_id
         entered = []
@@ -405,5 +424,9 @@ def enter_due(db: Session) -> tuple[int, list[dict]]:
     if account_ids:
         matching.reconcile(db, account_ids, allow_automatic=True, expire_stale=True, transaction_ids=transaction_ids)
         db.flush()
-    issues = [{"kind": "schedule_entry", "message": f"Scheduled entries in {db.get(Account, identifier).name} could not be entered (next dates: {', '.join(str(day) for day in sorted(days))}). Review their definitions and account setup, then retry a refresh.", "account_ids": [identifier], "missing_account_ids": []} for identifier, days in failed_dates.items()]
+    issues = []
+    for identifier, days in failed_dates.items():
+        account = db.get(Account, identifier)
+        assert account is not None
+        issues.append({"kind": "schedule_entry", "message": f"Scheduled entries in {account.name} could not be entered (next dates: {', '.join(str(day) for day in sorted(days))}). Review their definitions and account setup, then retry a refresh.", "account_ids": [identifier], "missing_account_ids": []})
     return count, issues

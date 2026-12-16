@@ -171,10 +171,7 @@ def associate(db, source, target, kind, selections=None):
     if source_match and target_match and source_match.history_transaction_id != target_match.history_transaction_id:
         raise AppError("lifecycle_planned_match_conflict", "Unmatch one planned transaction before resolving this lifecycle.", 409)
     selected = selections or {f"{field}_source": choice for field, choice in pending_lifecycle.default_selections(policy).items()}
-    if kind == "inferred_pending":
-        selected = {f"{field}_source": "cleared" for field in FIELDS}
-        selected["transfer_source"] = pending_lifecycle.default_selections(policy)["transfer"]
-    if kind != "explicit" and kind != "inferred_pending":
+    if kind != "explicit":
         if (first["category"]["category_assigned"] and second["category"]["category_assigned"]
             and allocations.semantic(first["category"]) != allocations.semantic(second["category"])):
             record_lifecycle(db, "bank_continuity", "blocked", "category_conflict", account_id=source.account_id, transaction_id=source.id, candidate_id=target.id, association_kind=kind)
@@ -220,9 +217,8 @@ def associate(db, source, target, kind, selections=None):
     source.pending_replacement_id = None
     if target.status != "pending":
         target.manually_cleared = False
-    if kind != "inferred_pending":
-        source.manually_cleared = False
-        target.approved = source.approved and source.amount_cents == target.amount_cents
+    source.manually_cleared = False
+    target.approved = (target.approved or source.approved) if kind == "inferred_pending" else (source.approved and source.amount_cents == target.amount_cents)
     if kind in ("provider", "explicit"):
         target.pending_resolved = True
     _refresh(db, source, target)
@@ -249,20 +245,16 @@ def available_bank_row(row, now, *, retained=False):
                  or (row.status in ("cleared", "reconciled") and row.plaid_removed_at is None)))
 
 
-def _attention_only(db, source, target):
-    facts = ledger_projection.effective_facts_for_rows(db, [source, target])
-    first, second = facts[source.id], facts[target.id]
-    if any(value["category"]["allocations"] or value["relationship"].anchor.transfer_partner_id is not None or (value["relationship"].relation is not None and value["relationship"].relation.state == "matched") for value in (first, second)):
-        return False
-    if any(first[field] != second[field] for field in ("payee_id", "memo", "flag")) or allocations.semantic(first["category"]) != allocations.semantic(second["category"]):
-        return False
-    if first["transfer_account_id"] is not None or second["transfer_account_id"] is not None:
-        return False
-    for field in ("name", "merchant_name"):
-        left, right = (source.plaid_raw or {}).get(field), (target.plaid_raw or {}).get(field)
-        if left and right and str(left).strip().casefold() != str(right).strip().casefold():
-            return False
-    return True
+def _pending_name_agrees(source, target):
+    matched = False
+    for field in ("merchant_name", "name"):
+        left = str((source.plaid_raw or {}).get(field) or "").strip().casefold()
+        right = str((target.plaid_raw or {}).get(field) or "").strip().casefold()
+        if left and right:
+            if left != right:
+                return False
+            matched = True
+    return matched
 
 
 def _merchant_pairs(db, pool, active, now):
@@ -333,8 +325,10 @@ def _pair_block_reason(db, source, target, kind, now):
     if kind == "inferred_pending":
         if source.plaid_removed_at is None:
             return "source_not_removed"
+        if not continuing and source.bank_continuity is not None:
+            return "source_has_predecessor"
         if target.status == "pending":
-            if target.plaid_removed_at is not None and not (continuing and forwarded):
+            if target.plaid_removed_at is not None and not continuing:
                 return "target_removed"
             if distance != 0:
                 return "date_window"
@@ -342,8 +336,8 @@ def _pair_block_reason(db, source, target, kind, now):
             return "posting_not_confirmed"
         elif distance > 4:
             return "date_window"
-        if not continuing and not _attention_only(db, source, target):
-            return "attention_conflict"
+        if not continuing and not _pending_name_agrees(source, target):
+            return "name_mismatch"
     elif target.status == "pending" or source.status != "pending":
         return "stage_mismatch"
     elif distance > (4 if source.plaid_removed_at is not None else 0):
@@ -355,9 +349,16 @@ def _block_reason(db, source, target, kind, pool, now, *, merchant_pairs):
     reason = _pair_block_reason(db, source, target, kind, now)
     if reason is not None:
         return reason
+    continuing = source.feed_replacement_id == target.id
     component = members(db, target.id) | members(db, source.id)
     component.update((source.id, target.id))
-    peers = [row for row in pool if row.id not in component and row.feed_replacement_id is None and not row.pending_resolved and available_bank_row(row, now) and row.amount_cents == source.amount_cents]
+    ignore_posted = kind == "inferred_pending" and continuing and target.plaid_removed_at is not None
+    peers = [
+        row for row in pool
+        if row.id not in component and row.feed_replacement_id is None and not row.pending_resolved
+        and available_bank_row(row, now) and row.amount_cents == source.amount_cents
+        and not (ignore_posted and row.status != "pending")
+    ]
     if (any(abs((row.date - source.date).days) <= 7 or abs((row.date - target.date).days) <= 7 for row in peers)
         and not (kind == "inferred_posted" and (source.id, target.id) in merchant_pairs)):
         return "competing_bank_record"
@@ -381,13 +382,13 @@ def reconcile(db: Session, account_ids: set[int]) -> int:
         if not seed_rows:
             continue
         neighborhoods = {(row.amount_cents, row.date - timedelta(days=14), row.date + timedelta(days=14)) for row in seed_rows.values()}
-        pool = dict(seed_rows)
+        pool_by_id = dict(seed_rows)
         for batch in batched(neighborhoods, SQL_ID_BATCH_SIZE):
-            pool.update((row.id, row) for row in db.scalars(select(Transaction).where(
+            pool_by_id.update((row.id, row) for row in db.scalars(select(Transaction).where(
                 Transaction.account_id == account_id, Transaction.source == "plaid",
                 or_(*(and_(Transaction.amount_cents == amount, Transaction.date >= first, Transaction.date <= last) for amount, first, last in batch)),
             )).all())
-        pool = list(pool.values())
+        pool = list(pool_by_id.values())
         neighborhood_counts = Counter(row.amount_cents for row in pool)
         for association in active:
             if association.kind in ("inferred_posted", "inferred_pending"):
@@ -478,7 +479,7 @@ def _edge_action(db, record, records, now):
     evidence = {
         "provider": "The bank provided this pending-to-posted link.",
         "explicit": "You associated these bank records.",
-        "inferred_pending": "The removed and live pending records had the same cents, date and saved details, with no competing record.",
+        "inferred_pending": "The removed and replacement pending records had the same cents, date and bank merchant or name, with no competing record.",
         "inferred_posted": "Exact cents and unique nearby bank records or complete one-to-one bank merchant groups supported this pending-to-posted association.",
     }[record.kind]
     return {
@@ -512,7 +513,7 @@ def _context(db, transaction):
     } for record in records]
     actions = [_edge_action(db, record, records, now) for record in records]
     token = hashlib.sha256(json.dumps({
-        "records": [{**fact, "state": record.state, "handoff": record.handoff} for fact, record in zip(record_facts, records)],
+        "records": [{**fact, "state": record.state, "handoff": record.handoff} for fact, record in zip(record_facts, records, strict=True)],
         "rows": [row["edit_token"] for row in facts],
         "grace": [ledger_projection.within_missing_pending_grace(row, now) for row in rows],
         "relationships": [transfers._token(db, row, None) for row in rows],
