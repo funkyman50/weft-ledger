@@ -21,7 +21,6 @@ from app.schemas import (
     LedgerRow,
     MatchFinderContext,
     PendingLifecycleContext,
-    PendingLifecycleDisappear,
     PendingLifecycleResolve,
     StatusOk,
     Target,
@@ -352,18 +351,23 @@ def resolve_pending(
     return result
 
 
-@router.post("/pending-lifecycle/disappear", response_model=StatusOk)
-def disappear_pending(
-    payload: PendingLifecycleDisappear, request: Request,
+@router.post("/pending-lifecycle/hide", response_model=StatusOk)
+def hide_pending(
+    payload: TransactionTargets, request: Request,
     db: Session = Depends(get_command_db),
 ) -> dict:
-    with commands.ordinary(db, request.app.state.ledger_history, history="invalidate", label="A saved change ended earlier undo history."):
-        pending_lifecycle.disappear(
-            db,
-            payload.pending_transaction_id,
-            payload.context_token,
-            payload.cleared_transaction_id,
-        )
+    with commands.ordinary(db, request.app.state.ledger_history, history="capture", label="Hide pending transaction"):
+        pending_lifecycle.hide(db, payload.targets)
+    return {"status": "ok"}
+
+
+@router.post("/pending-lifecycle/unhide", response_model=StatusOk)
+def unhide_pending(
+    payload: TransactionTargets, request: Request,
+    db: Session = Depends(get_command_db),
+) -> dict:
+    with commands.ordinary(db, request.app.state.ledger_history, history="capture", label="Unhide pending transaction"):
+        pending_lifecycle.unhide(db, payload.targets)
     return {"status": "ok"}
 
 

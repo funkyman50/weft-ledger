@@ -755,6 +755,7 @@ def promote_returning_identity(session: Session, identity: Transaction, replacem
 def apply_match(session: Session, bank: Transaction, history: Transaction, choices: dict[str, str]) -> TransactionMatch:
     if ledger_projection.active_match_for(session, bank) is not None:
         raise AppError("match_conflict", "A transaction is already matched.", 409)
+    release_hidden_pending_match(session, history)
     prior = ledger_projection.active_match_for(session, history)
     if prior is not None:
         replaced = replace_bank_side(session, history, bank, choices)
@@ -960,14 +961,35 @@ def expire_stale_matches(
         if (
             relation.feed_transaction.plaid_removed_at is not None
             and not ledger_projection.plaid_visible(relation.feed_transaction)
+            and not ledger_projection.hidden_pending(relation.feed_transaction)
         ):
             ledger_history.report_expired_match(session, relation.id)
             relation.state = "dismissed"
             relation.matched_by = None
 
 
+def restore_tolerance_partner_amount(db: Session, relation: TransactionMatch) -> Transaction | None:
+    bank, plan = relation.feed_transaction, relation.history_transaction
+    partner = ledger_projection.amount_partner(db, plan)
+    if partner is not None and plan.amount_cents != bank.amount_cents and partner.amount_cents == -bank.amount_cents:
+        transfer_links.set_partner_amount(partner, -plan.amount_cents)
+        return partner
+    return None
+
+
+def release_hidden_pending_match(db: Session, txn: Transaction) -> None:
+    if txn.source != "manual":
+        return
+    relation = ledger_projection.active_match_for(db, txn)
+    if relation is not None and ledger_projection.hidden_pending(relation.feed_transaction):
+        restore_tolerance_partner_amount(db, relation)
+        db.delete(relation)
+        db.flush()
+
+
 def assert_deletable(session: Session, txn: Transaction) -> None:
-    if ledger_projection.active_match_for(session, txn):
+    relation = ledger_projection.active_match_for(session, txn)
+    if relation is not None and not ledger_projection.hidden_pending(relation.feed_transaction):
         raise AppError(
             "matched_transaction_locked",
             "Unmatch this transaction before deleting it",
@@ -1071,10 +1093,9 @@ def unmatch_match(db: Session, match_id: int, token: str) -> TransactionMatchCon
     record_lifecycle(db, "manual_matching", "unmatched", "user_unmatched", account_id=relation.feed_transaction.account_id, transaction_id=relation.feed_transaction_id, candidate_id=relation.history_transaction_id, relationship_id=relation.id)
     db.flush()
     bank, plan = relation.feed_transaction, relation.history_transaction
-    partner = ledger_projection.amount_partner(db, plan)
     changed = [bank, plan]
-    if partner is not None and plan.amount_cents != bank.amount_cents and partner.amount_cents == -bank.amount_cents:
-        transfer_links.set_partner_amount(partner, -plan.amount_cents)
+    partner = restore_tolerance_partner_amount(db, relation)
+    if partner is not None:
         changed.append(partner)
         db.flush()
     reconcile(db, {row.account_id for row in changed}, allow_automatic=False, expire_stale=True, transaction_ids={row.id for row in changed})

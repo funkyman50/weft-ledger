@@ -36,7 +36,7 @@ A 1280-pixel window showed horizontal scrolling in All Accounts with the Account
 
 Ambiguous pending/posted chronology needs provider-lifecycle evidence before classifying replacement, duplication or genuine activity. Follow [automatic pending continuity](contract/account-workflows.md#automatic-pending-continuity) and [incremental automatic transfer discovery](contract/schedules-loans-and-transfers.md#incremental-automatic-transfer-discovery). Two active pending records are never inferred as one.
 
-The implemented bank-merchant exception does not settle every provider chronology question. Rule-based identity evidence remains deferred until a missing-merchant or alias case justifies its evidence lifecycle and failure handling. Rules already run before pairing. A dedicated saved-work pending/pending review action is optional and unapproved.
+The implemented ranked continuity does not settle every provider chronology question. Rule-based identity evidence remains deferred until a missing-merchant or alias case justifies its evidence lifecycle and failure handling. Rules already run before pairing. A dedicated saved-work pending/pending review action is optional and unapproved.
 
 Before resolving a new example, privately capture both local and provider IDs, removal and predecessor links, raw bank facts, saved edits and which row contributes to Working. Keep both rows, and compare after a later ordinary successful sync. The investigation authorizes neither a provider event store nor further automatic merge rules.
 
@@ -160,7 +160,7 @@ A source review suggests a possible old-order flash when an accounts refetch is 
 Account, Source and Flag checklist reuse, scoped-history option lists and advanced criteria remain deferred. Category, Payee and Status filters with separate Needs review are implemented under the [filter contract](contract/register.md#layout-filters-and-totals). The proposals do not authorize work.
 
 - Account: a searchable checklist in All Accounts and group views, limited to the current scope. It is a read filter, not navigation.
-- Source: the current menu mixes visibility scope and source type, and sends source type only with Active. A checklist must split visibility (Active, Excluded, All sources) from source types (Plaid, Manual, Starting balance). Under Excluded only Plaid applies. Source-type filtering under All sources is a new API and product decision.
+- Source: a checklist of source types (Plaid, Manual, Starting balance) in place of the single-choice menu. Scope (active or hidden) stays a separate setting.
 - Flag: a new filter with labelled swatches and No flag.
 - Date and text: an explicit from/to range beside the presets. Memo and Bank description keep text contains; Amount keeps its range.
 - Advanced criteria: text operators, wildcards, numeric ranking, a Reviewed status, a transfer-target filter and Scheduled-pane header filters each need a separate decision.

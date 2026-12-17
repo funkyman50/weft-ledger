@@ -417,10 +417,12 @@ def _update(
 
     bank_continuity.before_amount_change(db, txn, amount)
     old_amount = txn.amount_cents if previous_amount is None else previous_amount
-    pending_resolved = txn.pending_resolved or (
-        posted
-        and (
-            txn.status == "pending"
+    pending_resolved = (
+        False
+        if not posted
+        else (
+            txn.pending_resolved
+            or txn.status == "pending"
             or clearance_source.status == "pending"
             or bool(raw.get("pending_transaction_id"))
         )
@@ -499,6 +501,7 @@ def _apply(db, raw, account_id, removed_manual_clearances, resolver):
                 if pending.status == "pending":
                     pending.plaid_removed_at = datetime.now()
                     pending.pending_replacement_id = existing.id
+                    pending.pending_resolved = False
                 else:
                     pending.approved = False
                 existing.approved = False
@@ -512,24 +515,29 @@ def _apply(db, raw, account_id, removed_manual_clearances, resolver):
 
 def _mark_removed(
     db: Session, raw: dict, active_account_ids: set[int]
-) -> tuple[int | None, Transaction | None]:
+) -> tuple[int | None, Transaction | None, int | None]:
     transaction_id = raw.get("transaction_id")
     row = db.scalar(
         select(Transaction).where(Transaction.plaid_txn_id == transaction_id)
     )
     if row is None or row.account_id not in active_account_ids:
-        return None, None
+        return None, None, None
     if row.source != "plaid" or (row.status != "pending" and row.plaid_excluded_at is None):
         return (
             row.account_id,
             None,
+            None,
         )
     manually_cleared = row if row.manually_cleared else None
+    newly_removed_id = row.id if row.plaid_removed_at is None and row.status == "pending" else None
     if row.plaid_removed_at is None and (row.feed_replacement_id is not None or row.pending_replacement_id is not None or row.transfer_partner_id is not None or row.bank_continuity is not None or ledger_projection.active_match_for(db, row) is not None):
         record_lifecycle(db, "provider", "changed", "removed", account_id=row.account_id, transaction_id=row.id, transaction_status=row.status, source_removed=True)
     row.manually_cleared = False
-    row.plaid_removed_at = datetime.now()
-    return None, manually_cleared
+    if row.plaid_removed_at is None:
+        row.plaid_removed_at = datetime.now()
+        if row.status == "pending":
+            row.pending_resolved = False
+    return None, manually_cleared, newly_removed_id
 
 
 def _balances(db, raw_accounts, links, today, recorded_at):
@@ -639,10 +647,13 @@ def _apply_fetched_item(
         for raw in fetched.removed
         if isinstance(raw.get("transaction_id"), str)
     }
+    newly_removed_ids: set[int] = set()
     for raw in fetched.removed:
-        warning_account_id, manually_cleared = _mark_removed(
+        warning_account_id, manually_cleared, newly_removed_id = _mark_removed(
             db, raw, set(links.values())
         )
+        if newly_removed_id is not None:
+            newly_removed_ids.add(newly_removed_id)
         if warning_account_id is not None:
             state.errors = [
                 *(state.errors or []),
@@ -654,6 +665,16 @@ def _apply_fetched_item(
         if manually_cleared is not None:
             removed_manual_clearances[manually_cleared.id] = manually_cleared.amount_cents
     affected = set(links.values())
+    previously_replaced_ids = set(
+        db.scalars(
+            select(Transaction.id).where(
+                Transaction.account_id.in_(affected),
+                Transaction.source == "plaid",
+                Transaction.status == "pending",
+                Transaction.feed_replacement_id.is_not(None),
+            )
+        ).all()
+    ) if affected else set()
     force_needs_review_ids = set()
     changed_transaction_ids = set()
     resolver = payees.load_evaluator(db) if fetched.added or fetched.modified else None
@@ -684,7 +705,24 @@ def _apply_fetched_item(
             if account is not None and account.plaid_history_imported_at is None:
                 account.plaid_history_imported_at = now
     db.flush()
-    inferred_matches = pending_lifecycle.reconcile_inferred(db, affected)
+    displaced_ids = (
+        previously_replaced_ids
+        & set(
+            db.scalars(
+                select(Transaction.id).where(
+                    Transaction.account_id.in_(affected),
+                    Transaction.source == "plaid",
+                    Transaction.status == "pending",
+                    Transaction.feed_replacement_id.is_(None),
+                )
+            ).all()
+        )
+        if previously_replaced_ids
+        else set()
+    )
+    inferred_matches = pending_lifecycle.reconcile_inferred(db, affected, auto_hide_ids=newly_removed_ids | displaced_ids)
+    db.flush()
+    pending_lifecycle.prune_expired(db, affected)
     db.flush()
     decisions = matching.reconcile(db, affected, allow_automatic=True, expire_stale=True, discover_transfers=False, release_unmatch_holds=True)
     for transaction_id in force_needs_review_ids:

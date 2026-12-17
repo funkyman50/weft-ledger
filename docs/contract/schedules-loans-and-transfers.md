@@ -98,7 +98,7 @@ This file is part of the [product contract](../PRODUCT_CONTRACT.md). It owns the
 
 ### Resolve difference
 
-- On a loan account, the footer Bank difference warning opens Resolve difference, a compact panel at the lower-right corner of the register above its footer. Without Loan details, the panel asks for them first and then continues.
+- On a loan account, the footer Bank difference warning opens Resolve difference, directly when it is the only warning and otherwise through **Resolve difference…** in its warning-menu entry. Resolve difference is a compact panel at the lower-right corner of the register above its footer. Without Loan details, the panel asks for them first and then continues.
 - Bank difference is Cleared minus the bank's current balance. A positive difference D proposes one charge of −D dated today (the server's local date) in that account. Escrow defaults to the saved escrow amount, capped at D with a note, and is editable for this charge between zero and D; Interest is the rest. The Escrow field appears for a mortgage or a nonzero saved escrow. The panel shows the account, charge, date, Payee, missing categories and bank balance update time.
 - Save creates one ordinary manual transaction: cleared and reviewed. Its Payee is the effective Payee of the account's latest visible ledger row by date and ID, excluding Starting Balance; when that Payee cannot be assigned to a manual transaction, the panel explains instead of choosing an older one. One nonzero part uses a single category; two use a split. Categories are the active, unambiguous Debt:Interest & Fees and Debt:Escrow; a missing one saves as No category and the panel says so.
 - A zero or negative difference, a missing bank balance, an uninitialized account or a missing Payee shows an explanation and no charge.
@@ -222,7 +222,7 @@ This file is part of the [product contract](../PRODUCT_CONTRACT.md). It owns the
 ### Missing pending and queue behavior
 
 - Missing pending rows show attention under the existing visibility/balance rules.
-- Confirmed disappearance detaches a link owned by the deleted bank row and leaves the other account's row unlinked.
+- Hiding or fourteen-day auto-deletion of a removed pending row withdraws any active automatic transfer link without marking it rejected, detaches a bank-owned link, and leaves the other account's row unlinked.
 - A surviving manual original retains its own connection and reappears, as after Unmatch.
 - Preview that distinction.
 - Grace expiry uses current projection.

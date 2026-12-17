@@ -63,10 +63,10 @@ This file is part of the [product contract](../PRODUCT_CONTRACT.md). It owns the
 - Provider links or explicit pending resolution establish the cleared relationship.
 - Allocations never establish a new match.
 - The surviving record retains the selected complete breakdown, including allocation memos.
-- Conflicting user categorizations, including deliberate No category, require a whole-breakdown choice.
+- In explicit resolution, conflicting user categorizations, including deliberate No category, require a whole-breakdown choice. Automatic continuation follows the [field-ownership defaults](account-workflows.md#automatic-pending-continuity).
 - A known provider-linked conflict remains actionable and excluded from balances until resolved.
 - Unrelated missing rows retain the existing grace-window rules.
-- Confirmed disappearance deletes the parent and its allocations.
+- Fourteen-day auto-deletion of an unpaired removed pending row deletes the parent and its allocations.
 
 - Matching selects a complete source-owned breakdown.
 - Matching and pending-resolution comparison dialogs label a split simply Split, without listing allocation categories, memos, or amounts.

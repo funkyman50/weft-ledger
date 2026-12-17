@@ -25,6 +25,8 @@ AllowedAction = Literal[
     "dismiss_match",
     "delete",
     "pending_lifecycle",
+    "hide_pending",
+    "unhide_pending",
     "find_transfer",
     "bank_continuity",
     "inspect_connections",
@@ -280,7 +282,7 @@ class PayeeReferenceTransaction(BaseModel):
     payee_name: str
     description: str
     source: str
-    reason: Literal["current", "matched", "replaced", "excluded", "removed", "missing_pending", "expired_pending"]
+    reason: Literal["current", "matched", "replaced", "excluded", "removed", "missing_pending", "hidden_pending", "expired_pending"]
 
 
 class PayeeReferenceSchedule(BaseModel):
@@ -639,6 +641,7 @@ class LedgerRow(BaseModel):
     transfer: LedgerTransferSummary | None = None
     bank_continuity: LedgerBankContinuitySummary | None = None
     missing_pending: bool = False
+    hide_confirmation_reason: str | None = None
     pinned: bool = False
     excluded: bool = False
     allowed_actions: list[AllowedAction] = Field(default_factory=list)
@@ -703,7 +706,7 @@ class LedgerFilter(AccountScopeFilter):
     memo: str | None = None
     amount_min_cents: int | None = None
     amount_max_cents: int | None = None
-    scope: Literal["active", "excluded", "all_sources"] = "active"
+    scope: Literal["active", "hidden"] = "active"
 
     @model_validator(mode="after")
     def validate_selections(self) -> "LedgerFilter":
@@ -746,8 +749,8 @@ class LedgerPageQuery(LedgerFilter):
 class LedgerPage(BaseModel):
     rows: list[LedgerRow]
     all_count: int
-    active_count: int = 0
     excluded_count: int = 0
+    hidden_pending_count: int = 0
     filtered_count: int
     has_more: bool
     next_before_date: date_ | None = None
@@ -1146,7 +1149,6 @@ class PendingHistoryRelation(BaseModel):
 class PendingLifecycleContext(BaseModel):
     fixed_fields: list[Literal["payee", "transfer", "category"]] = Field(default_factory=list)
     blocking_reason: str | None = None
-    disappearance_message: str
     pending: LedgerRow
     cleared: LedgerRow | None = None
     rationale: str
@@ -1173,12 +1175,6 @@ class PendingLifecycleResolve(BaseModel):
     cleared_transaction_id: int
     context_token: str
     selections: PendingLifecycleSelections
-
-
-class PendingLifecycleDisappear(BaseModel):
-    pending_transaction_id: int
-    cleared_transaction_id: int | None = None
-    context_token: str
 
 
 class PlaidStatus(BaseModel):

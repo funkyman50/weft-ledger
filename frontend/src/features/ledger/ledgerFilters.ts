@@ -21,13 +21,14 @@ export interface LedgerFilters {
   amount: AmountRangeFilter
   status: StatusFilter
 }
+export type LedgerScope = 'active' | 'hidden'
 export type LedgerFilterValue = string | AmountRangeFilter | ValueSelection | StatusFilter
 export type LedgerFilterKey = keyof LedgerFilters
 
 export function allValues(): ValueSelection { return { mode: 'exclude', values: [] } }
 export function allStatuses(): StatusFilter { return { values: LEDGER_STATUSES.map((item) => item.value), needsReview: false } }
 export function freshLedgerFilters(): LedgerFilters {
-  return { source: 'all_active', range: 'all', payee: allValues(), description: '', category: allValues(), memo: '', amount: { minimum: '', maximum: '' }, status: allStatuses() }
+  return { source: 'all', range: 'all', payee: allValues(), description: '', category: allValues(), memo: '', amount: { minimum: '', maximum: '' }, status: allStatuses() }
 }
 
 export const COLUMN_FILTER_KEYS: Partial<Record<string, LedgerFilterKey>> = {
@@ -78,18 +79,14 @@ export function hasLedgerFilter(filters: LedgerFilters, key: LedgerFilterKey): b
   if (key === 'status') return filters.status.needsReview || filters.status.values.length !== LEDGER_STATUSES.length
   if (key === 'amount') return Boolean(filters.amount.minimum.trim() || filters.amount.maximum.trim())
   const value = filters[key]
-  return value !== '' && value !== 'all' && value !== 'all_active'
+  return value !== '' && value !== 'all'
 }
 export function hasActiveLedgerFilters(filters: LedgerFilters): boolean {
   return (Object.keys(filters) as LedgerFilterKey[]).some((key) => hasLedgerFilter(filters, key))
 }
-export function appendLedgerFilters(params: URLSearchParams, filters: LedgerFilters): void {
-  if (filters.source === 'excluded') params.set('scope', 'excluded')
-  else if (filters.source === 'all_sources') params.set('scope', 'all_sources')
-  else {
-    params.set('scope', 'active')
-    if (filters.source !== 'all_active') params.set('source', filters.source)
-  }
+export function appendLedgerFilters(params: URLSearchParams, filters: LedgerFilters, scope: LedgerScope): void {
+  params.set('scope', scope)
+  if (filters.source !== 'all') params.set('source', filters.source)
   if (filters.range !== 'all') params.set('range', filters.range)
   if (hasValueSelection(filters.payee)) {
     params.set('payee_mode', filters.payee.mode)

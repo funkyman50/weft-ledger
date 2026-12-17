@@ -46,7 +46,7 @@ function BalancePreview({ rows, accounts, restoring }: { rows: LedgerRow[]; acco
 }
 
 export function LedgerContextMenu({
-  rows, accounts, accountId, anchor, changes, expandedSelection, onDismiss, onFocusRow, onDuplicate, onMakeRecurring, onStage, onMove, onDelete, onExclude, onRestore, onClearance, onReview, onManualClearance, stateCommandsBlocked, relationshipCommandsBlocked, onOpenMatch, onResolveLifecycle, onInspectConnections, onFindMatch, onMatchPair, onFindTransfer, onGoToTransfer, onError,
+  rows, accounts, accountId, anchor, changes, expandedSelection, onDismiss, onFocusRow, onDuplicate, onMakeRecurring, onStage, onMove, onDelete, onExclude, onRestore, onHidePending, onUnhidePending, onClearance, onReview, onManualClearance, stateCommandsBlocked, relationshipCommandsBlocked, onOpenMatch, onResolveLifecycle, onInspectConnections, onFindMatch, onMatchPair, onFindTransfer, onGoToTransfer, onError, initialDialog,
 }: {
   rows: LedgerRow[]
   accounts: Account[]
@@ -63,6 +63,8 @@ export function LedgerContextMenu({
   onDelete: (targets: LedgerTarget[]) => Promise<unknown>
   onExclude: (target: LedgerTarget) => Promise<unknown>
   onRestore: (targets: LedgerTarget[]) => Promise<unknown>
+  onHidePending: (rows: LedgerRow[]) => void
+  onUnhidePending: (targets: LedgerTarget[]) => Promise<unknown>
   onClearance: (row: LedgerRow) => Promise<void>
   onReview: (id: number, approved: boolean) => Promise<void>
   onManualClearance: (row: LedgerRow, intent: 'clear' | 'undo') => Promise<void>
@@ -76,12 +78,13 @@ export function LedgerContextMenu({
   onFindTransfer: (rows: LedgerRow[]) => void
   onGoToTransfer: (row: LedgerRow) => void
   onError: (message: string) => void
+  initialDialog?: 'restore'
 }) {
   const menuId = useId()
   const anchorRef = useRef<HTMLSpanElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
-  const [menuOpen, setMenuOpen] = useState(true)
-  const [dialog, setDialog] = useState<Dialog>(null)
+  const [menuOpen, setMenuOpen] = useState(initialDialog === undefined)
+  const [dialog, setDialog] = useState<Dialog>(initialDialog ?? null)
   const [destinationId, setDestinationId] = useState<number | null>(null)
   const [pending, setPending] = useState(false)
   const [preview, setPreview] = useState<{ pending: boolean; warning: string | null; error: string | null }>({ pending: false, warning: null, error: null })
@@ -103,7 +106,7 @@ export function LedgerContextMenu({
   const workflowBlocked = staged ? STAGED_CHANGES_NOTICE : undefined
   const dialogBlocked = workflowBlocked ?? (stateCommandsBlocked ? 'Finish or cancel the active ledger work first.' : undefined)
   const unavailableReason = (action: AllowedAction, name: string) => {
-    if (mixedExcluded) return "Active and excluded transactions can't be changed together"
+    if (mixedExcluded) return "Excluded and hidden pending transactions can't be changed together"
     if (allAllow(action)) return undefined
     const blocked = rows.filter((row) => !row.allowed_actions.includes(action))
     const reason = blocked[0]?.disabled_actions[action]
@@ -158,6 +161,8 @@ export function LedgerContextMenu({
       !stageState && single && applicable('manual_clearance') && commandItem('manual_clearance', 'Manual clearance', single.manually_cleared ? 'Undo manual clear' : 'Mark cleared manually', () => changeState(() => onManualClearance(single, single.manually_cleared ? 'undo' : 'clear'), 'Manual clearance could not be saved.')),
     ],
     [
+      applicable('hide_pending') && commandItem('hide_pending', 'Hide pending', rows.length === 1 ? 'Hide pending' : `Hide ${rows.length} pending transactions`, () => closeMenu(() => onHidePending(rows)), relationshipReason),
+      applicable('unhide_pending') && commandItem('unhide_pending', 'Unhide pending', rows.length === 1 ? 'Unhide pending' : `Unhide ${rows.length} pending transactions`, () => changeState(() => onUnhidePending(targets(rows)).then(() => undefined), 'The pending transaction could not be unhidden.'), relationshipReason),
       single && applicable('pending_lifecycle') && commandItem('pending_lifecycle', 'Pending resolution', 'Resolve pending transaction…', () => closeMenu(() => onResolveLifecycle(single)), relationshipReason),
       single && matchMode === 'suggested' && <ActionMenuItem key="suggested-match" disabled={Boolean(relationshipReason)} title={relationshipReason} onClick={() => closeMenu(() => onOpenMatch(single))}>Review possible match…</ActionMenuItem>,
       single && applicable('inspect_connections') && commandItem('inspect_connections', 'Connection inspection', 'Inspect connections…', () => closeMenu(() => onInspectConnections(single)), relationshipReason),

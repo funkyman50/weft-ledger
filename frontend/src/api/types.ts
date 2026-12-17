@@ -137,7 +137,7 @@ export interface PayeeReferenceTransaction {
   payee_name: string
   description: string
   source: string
-  reason: 'current' | 'matched' | 'replaced' | 'excluded' | 'removed' | 'missing_pending' | 'expired_pending'
+  reason: 'current' | 'matched' | 'replaced' | 'excluded' | 'removed' | 'missing_pending' | 'hidden_pending' | 'expired_pending'
 }
 export interface PayeeReferences {
   displayed_transaction_count: number
@@ -280,7 +280,7 @@ export interface CategoryDeleteCommand {
   destination_id: number | null
 }
 
-export type AllowedAction = 'edit' | 'move' | 'clearance' | 'manual_clearance' | 'review' | 'find_match' | 'unmatch' | 'dismiss_match' | 'delete' | 'pending_lifecycle' | 'find_transfer' | 'bank_continuity' | 'inspect_connections' | 'unlink_transfer' | 'go_to_transfer' | 'duplicate' | 'make_recurring' | 'exclude' | 'restore'
+export type AllowedAction = 'edit' | 'move' | 'clearance' | 'manual_clearance' | 'review' | 'find_match' | 'unmatch' | 'dismiss_match' | 'delete' | 'pending_lifecycle' | 'hide_pending' | 'unhide_pending' | 'find_transfer' | 'bank_continuity' | 'inspect_connections' | 'unlink_transfer' | 'go_to_transfer' | 'duplicate' | 'make_recurring' | 'exclude' | 'restore'
 export type EditableField = 'date' | 'payee_id' | 'transfer_account_id' | 'category_id' | 'memo' | 'amount_cents' | 'flag'
 
 export interface LedgerMatchSummary {
@@ -338,6 +338,7 @@ export interface LedgerRow {
   flag: TransactionFlag
   match: LedgerMatchSummary | null
   missing_pending: boolean
+  hide_confirmation_reason: string | null
   excluded: boolean
   pinned: boolean
   allowed_actions: AllowedAction[]
@@ -413,8 +414,8 @@ export interface LedgerEditCommand {
 export interface LedgerPage {
   rows: LedgerRow[]
   all_count: number
-  active_count: number
   excluded_count: number
+  hidden_pending_count: number
   filtered_count: number
   has_more: boolean
   next_before_date: string | null
@@ -547,7 +548,6 @@ export interface PendingLifecycleContext {
   context_token: string
   fixed_fields: Array<'payee' | 'transfer' | 'category'>
   blocking_reason: string | null
-  disappearance_message: string
   selections: {
     payee: PendingLifecycleSource | null
     transfer: PendingLifecycleSource

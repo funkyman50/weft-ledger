@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, apiClient } from '../../api/client'
 import {
   useDismissTransactionMatch,
-  useDisappearPendingLifecycle,
+  useHidePendingLifecycle,
   useResolvePendingLifecycle,
   useRejectBankContinuity,
   useUnmatchTransaction,
@@ -38,7 +38,7 @@ export function usePendingLifecycleWorkflow({
 }) {
   const resolvePendingLifecycle = useResolvePendingLifecycle()
   const rejectBankContinuity = useRejectBankContinuity()
-  const disappearPendingLifecycle = useDisappearPendingLifecycle()
+  const hidePendingLifecycle = useHidePendingLifecycle()
   const dismissTransactionMatch = useDismissTransactionMatch()
   const unmatchTransaction = useUnmatchTransaction()
   const unlinkTransfer = useUnlinkTransfer()
@@ -150,19 +150,15 @@ export function usePendingLifecycleWorkflow({
     onChanged()
   }, [close, context, isCurrent, onChanged, resolvePendingLifecycle])
 
-  const disappear = useCallback(async () => {
+  const hide = useCallback(async () => {
     if (!context) return
     const generation = requestGeneration.current
     const scope = accountRef.current
-    await disappearPendingLifecycle.mutateAsync({
-      pending_transaction_id: context.pending.id,
-      cleared_transaction_id: context.cleared?.id,
-      context_token: context.context_token,
-    })
+    await hidePendingLifecycle.mutateAsync([{ id: context.pending.id, edit_token: context.pending.edit_token }])
     if (!isCurrent(generation, scope)) return
     close()
     onChanged()
-  }, [close, context, disappearPendingLifecycle, isCurrent, onChanged])
+  }, [close, context, hidePendingLifecycle, isCurrent, onChanged])
 
   const refreshRelationship = useCallback(async (relation: PendingLifecycleContext['history_relations'][number]) => {
     if (session?.phase !== 'dialog') return
@@ -205,7 +201,7 @@ export function usePendingLifecycleWorkflow({
     context,
     connectionsContext,
     correctRelationship,
-    disappear,
+    hide,
     openResolution,
     openInspection,
     pickerPending,

@@ -12,7 +12,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, apiClient } from '../../api/client'
 import type { LedgerPage, LedgerRow } from '../../api/types'
 import { ledgerDisplayGroup } from './transactionDisplay'
-import { appendLedgerFilters, freshLedgerFilters, replacePayeeSelection, type LedgerFilterKey, type LedgerFilterValue } from './ledgerFilters'
+import { appendLedgerFilters, freshLedgerFilters, replacePayeeSelection, type LedgerFilterKey, type LedgerFilterValue, type LedgerScope, type StatusFilter } from './ledgerFilters'
 
 type LedgerPageRead = LedgerPage & { read_version: number }
 
@@ -36,6 +36,7 @@ export function useLedgerPage({
 }) {
   const queryClient = useQueryClient()
   const [filters, setFilters] = useState(freshLedgerFilters)
+  const [scope, setScope] = useState<LedgerScope>('active')
   const [ledgerHeight, setLedgerHeight] = useState(260)
   const [loadingOlder, setLoadingOlder] = useState(false)
   const ledgerSectionRef = useRef<HTMLElement>(null)
@@ -45,7 +46,8 @@ export function useLedgerPage({
     () => choosingLifecycleRow ? freshLedgerFilters() : filters,
     [choosingLifecycleRow, filters],
   )
-  const appliedFilterKey = useMemo(() => JSON.stringify(activeFilters), [activeFilters])
+  const activeScope: LedgerScope = choosingLifecycleRow ? 'active' : scope
+  const appliedFilterKey = useMemo(() => JSON.stringify([activeScope, activeFilters]), [activeScope, activeFilters])
   const viewKey = `${accountId}:${appliedFilterKey}`
   const previousViewKeyRef = useRef(viewKey)
   const filterViewGenerationRef = useRef(0)
@@ -63,7 +65,7 @@ export function useLedgerPage({
   const loadingOlderGenerationRef = useRef<number | null>(null)
   const readVersionsRef = useRef(new Map<string, number>())
 
-  useEffect(() => setFilters(freshLedgerFilters()), [accountId])
+  useEffect(() => { setFilters(freshLedgerFilters()); setScope('active') }, [accountId])
 
   useEffect(() => {
     loadingOlderGenerationRef.current = null
@@ -125,8 +127,8 @@ export function useLedgerPage({
   }, [accountId])
 
   const queryKey = useMemo(
-    () => ['transactions', accountId, activeFilters, membershipKey] as const,
-    [accountId, activeFilters, membershipKey],
+    () => ['transactions', accountId, activeScope, activeFilters, membershipKey] as const,
+    [accountId, activeScope, activeFilters, membershipKey],
   )
   const currentQueryKeyRef = useRef(queryKey)
   currentQueryKeyRef.current = queryKey
@@ -138,7 +140,7 @@ export function useLedgerPage({
       readVersionsRef.current.set(generationViewKey, readVersion)
       const params = new URLSearchParams({ page_size: String(TRANSACTION_BATCH_SIZE) })
       appendAccountScope(params, accountId)
-      appendLedgerFilters(params, activeFilters)
+      appendLedgerFilters(params, activeFilters, activeScope)
       const cached = queryClient.getQueryData<LedgerPageRead>(queryKey)
       const cachedOldest = cached?.rows
         .filter((row) => ledgerDisplayGroup(row) === 0)
@@ -171,7 +173,7 @@ export function useLedgerPage({
         include_pinned: 'false',
       })
       appendAccountScope(params, accountId)
-      appendLedgerFilters(params, activeFilters)
+      appendLedgerFilters(params, activeFilters, activeScope)
       if (
         current.next_before_date
         && current.next_before_id !== null
@@ -222,6 +224,7 @@ export function useLedgerPage({
   }, [
     accountId,
     activeFilters,
+    activeScope,
     filterViewGeneration,
     generationViewKey,
     memberReadKey,
@@ -234,20 +237,25 @@ export function useLedgerPage({
   const changeFilter = useCallback(
     (key: LedgerFilterKey, value: LedgerFilterValue) => {
       setFilters((current) => ({ ...current, [key]: value }))
+      if (key === 'status' && (value as StatusFilter).needsReview) setScope('active')
     },
     [],
   )
+  const changeScope = useCallback((next: LedgerScope) => {
+    setScope(next)
+    if (next === 'hidden') setFilters((current) => current.status.needsReview ? { ...current, status: { ...current.status, needsReview: false } } : current)
+  }, [])
   const clearFilters = useCallback(() => setFilters(freshLedgerFilters()), [])
   const transactions = useMemo(() => query.data?.rows ?? [], [query.data?.rows])
   const readSelection = useCallback((signal?: AbortSignal) => {
     const params = new URLSearchParams()
     appendAccountScope(params, accountId)
-    appendLedgerFilters(params, activeFilters)
+    appendLedgerFilters(params, activeFilters, activeScope)
     return apiClient.get<LedgerRow[]>(`/api/transactions/selection?${params.toString()}`, signal).then((rows) => {
       if (memberReadKeyRef.current !== memberReadKey) throw new Error('Group membership changed. Select the refreshed transactions again.')
       return rows
     })
-  }, [accountId, activeFilters, memberReadKey])
+  }, [accountId, activeFilters, activeScope, memberReadKey])
 
   const refreshOrigin = useCallback(async (originQueryKey: readonly unknown[], originViewKey: string, reviewed: boolean): Promise<void> => {
     if (queryClient.getQueryState(originQueryKey)) {
@@ -272,8 +280,10 @@ export function useLedgerPage({
 
   return {
     activeFilters,
+    activeScope,
     filterViewGeneration,
     changeFilter,
+    changeScope,
     replacePayeeFilter: (sourceId: number, destinationId: number) => setFilters((current) => {
       const payee = replacePayeeSelection(current.payee, sourceId, destinationId)
       return payee === current.payee ? current : { ...current, payee }
@@ -288,6 +298,7 @@ export function useLedgerPage({
     queryReadVersion: query.data?.read_version ?? 0,
     readSelection,
     queryKey,
+    scope,
     refreshOrigin,
     refreshAfterApply,
     transactions,

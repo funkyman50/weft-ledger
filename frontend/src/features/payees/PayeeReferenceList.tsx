@@ -10,6 +10,7 @@ const reasons = {
   excluded: 'Excluded import',
   removed: 'Removed by bank',
   missing_pending: 'Missing pending',
+  hidden_pending: 'Hidden pending',
   expired_pending: 'Expired pending',
 }
 

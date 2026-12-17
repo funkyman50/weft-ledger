@@ -716,7 +716,7 @@ def _restore(db, snapshot, affected_ids, schedule_ids):
                 locally_owned = (
                     "payee_id", "transfer_account_id", "transfer_payee_confirmed",
                     "category_id", "category_assigned", "memo", "approved", "flag",
-                    "manually_cleared", "plaid_excluded_at", "plaid_excluded_amount_cents",
+                    "manually_cleared", "pending_resolved", "plaid_excluded_at", "plaid_excluded_amount_cents",
                     "feed_replacement_id",
                 )
                 if existing["provider_lifecycle_detached_at"] is not None:

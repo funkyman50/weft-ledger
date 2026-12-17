@@ -218,11 +218,11 @@ export function useRejectBankContinuity() {
   })
 }
 
-export function useDisappearPendingLifecycle() {
+export function useHidePendingLifecycle() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (payload: { pending_transaction_id: number; cleared_transaction_id?: number; context_token: string }) =>
-      apiClient.post<{ status: string }>('/api/transactions/pending-lifecycle/disappear', payload),
+    mutationFn: (targets: LedgerTarget[]) =>
+      apiClient.post<{ status: string }>('/api/transactions/pending-lifecycle/hide', { targets }),
     onSettled: () => { void invalidateAccountAndTransactionQueries(queryClient) },
   })
 }

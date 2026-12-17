@@ -20,7 +20,7 @@ export function ActionMenu({ anchorRef, menuRef, width = 196, placement = 'verti
     if (!autoFocus) return
     queueMicrotask(() => {
       const menu = menuRef.current
-      const first = menu?.querySelector<HTMLButtonElement>('button:not(:disabled):not([aria-disabled="true"])') ?? menu?.querySelector<HTMLButtonElement>('button:not(:disabled)')
+      const first = menu?.querySelector<HTMLButtonElement>('button:not(:disabled):not([aria-disabled="true"])') ?? menu?.querySelector<HTMLButtonElement>('button:not(:disabled)') ?? menu
       first?.focus()
     })
   }, [autoFocus, menuRef])

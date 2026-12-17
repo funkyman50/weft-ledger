@@ -1,7 +1,7 @@
 import { isComposingKey } from '../../lib/keyboard'
 import { type ReactNode } from 'react'
 import { HelpTooltip } from '../../components/HelpTooltip'
-import { createLucideIcon, Link2, Merge } from 'lucide-react'
+import { createLucideIcon, Eye, EyeOff, Link2, RotateCcw } from 'lucide-react'
 
 import { ApiError } from '../../api/client'
 import type { AllowedAction, LedgerRow } from '../../api/types'
@@ -25,31 +25,39 @@ function allows(transaction: LedgerRow, action: AllowedAction): boolean {
 export function MatchButton({
   transaction,
   onOpen,
-  onResolveLifecycle,
+  onHidePending,
+  onUnhidePending,
+  onRestore,
   onInspectConnections,
   disabled = false,
 }: {
   transaction: LedgerRow
   onOpen: (transaction: LedgerRow) => void
-  onResolveLifecycle: (transaction: LedgerRow) => void
+  onHidePending: (transaction: LedgerRow) => void
+  onUnhidePending: (transaction: LedgerRow) => void
+  onRestore: (transaction: LedgerRow) => void
   onInspectConnections: (transaction: LedgerRow) => void
   disabled?: boolean
 }) {
-  if (allows(transaction, 'pending_lifecycle')) {
+  const lifecycle = allows(transaction, 'hide_pending') ? { label: 'Hide pending transaction', run: onHidePending, Icon: EyeOff }
+    : allows(transaction, 'unhide_pending') ? { label: 'Unhide pending transaction', run: onUnhidePending, Icon: Eye }
+    : allows(transaction, 'restore') ? { label: 'Restore transaction', run: onRestore, Icon: RotateCcw }
+    : null
+  if (lifecycle) {
     return (
       <button
         className="bp-match-button is-lifecycle"
         type="button"
-        aria-label="Resolve pending transaction"
-        title="Resolve pending transaction"
+        aria-label={lifecycle.label}
+        title={lifecycle.label}
         disabled={disabled}
         onClick={(event) => {
           event.stopPropagation()
           event.currentTarget.focus({ preventScroll: true })
-          onResolveLifecycle(transaction)
+          lifecycle.run(transaction)
         }}
       >
-        <Merge aria-hidden="true" />
+        <lifecycle.Icon aria-hidden="true" />
       </button>
     )
   }

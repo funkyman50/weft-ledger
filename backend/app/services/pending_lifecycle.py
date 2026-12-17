@@ -1,13 +1,13 @@
 import hashlib
 import json
-from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.errors import AppError
 from app.models import Account, Payee, PlaidAccountLink, Transaction, TransactionMatch
+from app.schemas import Target
 from app.services import payee_identity, ledger_projection, payees, transfer_links
 from app.services import transaction_allocations as allocations
 from app.services import transaction_matching as matching
@@ -33,7 +33,11 @@ def _pair(db: Session, pending_id: int, cleared_id: int | None = None):
     pending = db.get(Transaction, pending_id)
     if pending is None:
         raise AppError("transaction_not_found", "Transaction not found", 404)
-    if pending.source != "plaid" or pending.feed_replacement_id is not None or not ledger_projection.missing_pending(pending):
+    if (
+        pending.source != "plaid"
+        or pending.feed_replacement_id is not None
+        or not ledger_projection.missing_or_hidden_pending(pending)
+    ):
         raise AppError(
             "pending_lifecycle_not_available",
             "This transaction is not a missing pending Plaid row",
@@ -62,117 +66,9 @@ def _pair(db: Session, pending_id: int, cleared_id: int | None = None):
     return pending, cleared
 
 
-@dataclass(frozen=True)
-class _CandidateGraph:
-    posted: dict[int, Transaction]
-    facts: dict[int, matching.MatchingFacts]
-    evidence: dict[tuple[int, int], matching.MatchEvidence]
-    pending_edges: dict[int, tuple[int, ...]]
-    posted_edges: dict[int, tuple[int, ...]]
-
-
-def _posted_available(row: Transaction) -> bool:
-    from app.services import bank_continuity
-
-    return (row.status in ("cleared", "reconciled") and not row.pending_resolved
-            and row.feed_replacement_id is None and bank_continuity.available_bank_row(row, datetime.now()))
-
-
-def _pending_competitor(row: Transaction, now: datetime) -> bool:
-    from app.services import bank_continuity
-
-    return row.status == "pending" and row.feed_replacement_id is None and bank_continuity.available_bank_row(row, now)
-
-
-def _candidate_graph(
-    db: Session,
-    account_id: int,
-    seeds: list[Transaction],
-    now: datetime | None = None,
-) -> _CandidateGraph:
-    now = now or datetime.now()
-    if not seeds:
-        return _CandidateGraph({}, {}, {}, {}, {})
-    amounts = {row.amount_cents for row in seeds}
-    earliest = min(row.date for row in seeds) - timedelta(
-        days=matching.SUGGESTION_DATE_TOLERANCE_DAYS * 2
-    )
-    latest = max(row.date for row in seeds) + timedelta(
-        days=matching.SUGGESTION_DATE_TOLERANCE_DAYS * 2
-    )
-    rows = list(
-        db.scalars(
-            select(Transaction).where(
-                Transaction.account_id == account_id,
-                Transaction.source == "plaid",
-                Transaction.amount_cents.in_(amounts),
-                Transaction.date >= earliest,
-                Transaction.date <= latest,
-            )
-        ).all()
-    )
-    by_id = {row.id: row for row in rows}
-    by_id.update({row.id: row for row in seeds})
-    claimed_posted_ids = set(
-        db.scalars(
-            select(Transaction.pending_replacement_id).where(
-                Transaction.account_id == account_id,
-                Transaction.source == "plaid",
-                Transaction.status == "pending",
-                Transaction.pending_replacement_id.is_not(None),
-                Transaction.feed_replacement_id.is_(None),
-                Transaction.provider_lifecycle_detached_at.is_(None),
-            )
-        ).all()
-    )
-    posted = {
-        row.id: row
-        for row in by_id.values()
-        if _posted_available(row)
-        and row.id not in claimed_posted_ids
-    }
-    pending = {
-        row.id: row
-        for row in by_id.values()
-        if _pending_competitor(row, now)
-    }
-    relevant = {**posted, **pending}
-    facts = {
-        row.id: matching.matching_facts(
-            row, ledger_projection.effective_facts(db, row)["payee_id"]
-        )
-        for row in relevant.values()
-    }
-    evidence: dict[tuple[int, int], matching.MatchEvidence] = {}
-    pending_edges: dict[int, list[int]] = {row_id: [] for row_id in pending}
-    posted_edges: dict[int, list[int]] = {row_id: [] for row_id in posted}
-    for pending_row in pending.values():
-        for posted_row in posted.values():
-            distance = matching.candidate_distance(
-                facts[pending_row.id], facts[posted_row.id]
-            )
-            if (
-                distance is None
-                or distance > matching.SUGGESTION_DATE_TOLERANCE_DAYS
-            ):
-                continue
-            pair = matching.candidate_evidence(
-                facts[pending_row.id], facts[posted_row.id]
-            )
-            assert pair is not None
-            evidence[(pending_row.id, posted_row.id)] = pair
-            pending_edges[pending_row.id].append(posted_row.id)
-            posted_edges[posted_row.id].append(pending_row.id)
-    return _CandidateGraph(
-        posted=posted,
-        facts=facts,
-        evidence=evidence,
-        pending_edges={key: tuple(value) for key, value in pending_edges.items()},
-        posted_edges={key: tuple(value) for key, value in posted_edges.items()},
-    )
-
-
 def _recommend(db: Session, pending: Transaction) -> tuple[Transaction | None, str]:
+    from app.services import bank_continuity
+
     if pending.pending_replacement_id is not None:
         linked = db.get(Transaction, pending.pending_replacement_id)
         if linked is not None:
@@ -180,21 +76,19 @@ def _recommend(db: Session, pending: Transaction) -> tuple[Transaction | None, s
                 linked,
                 "Provider linked this pending transaction to the cleared transaction.",
             )
-    graph = _candidate_graph(db, pending.account_id, [pending])
-    candidates = graph.pending_edges.get(pending.id, ())
-    if not candidates:
-        return None, ""
-    if len(candidates) > 1:
-        return None, "More than one cleared transaction is a possible replacement."
-    candidate_id = candidates[0]
-    if len(graph.posted_edges[candidate_id]) > 1:
-        return None, "Another pending transaction could also match this cleared transaction."
+    candidate, competition_reason = bank_continuity.eligible_posted_candidate(db, pending)
+    if competition_reason or candidate is None:
+        return None, competition_reason
     resolver = payees.load_evaluator(db)
-    evidence = matching.candidate_evidence(
-        graph.facts[pending.id], graph.facts[candidate_id], resolver
+    pending_facts = matching.matching_facts(
+        pending, ledger_projection.effective_facts(db, pending)["payee_id"]
     )
+    candidate_facts = matching.matching_facts(
+        candidate, ledger_projection.effective_facts(db, candidate)["payee_id"]
+    )
+    evidence = matching.candidate_evidence(pending_facts, candidate_facts, resolver)
     assert evidence is not None
-    return graph.posted[candidate_id], "; ".join(evidence.reasons) + "."
+    return candidate, "; ".join(evidence.reasons) + "."
 
 
 def _token(db: Session, pending: Transaction, cleared: Transaction | None) -> str:
@@ -324,6 +218,7 @@ def transfer_policy(
         "pending_effective": pending_effective,
         "cleared_effective": cleared_effective,
         "preferred_payee": preferred_payee,
+        "cleared_payee_assignable": cleared_payee is not None and cleared_payee.kind in ("ordinary", "myself"),
     }
     if not transfer:
         return result
@@ -361,26 +256,22 @@ def require_transfer_policy(policy: dict) -> None:
         )
 
 
-def disappearance_message(db: Session, pending: Transaction) -> str:
-    anchor = ledger_projection.transfer_anchor(db, pending)
-    suffix = " and its earlier pending bank version" if pending.bank_continuity is not None else ""
-    if pending.transfer_partner_id is not None:
-        return (
-            f"This removes the missing pending transaction{suffix}"
-            f"{',' if suffix else ''} and unlinks the other account's transfer."
-        )
-    if anchor.id != pending.id and anchor.transfer_partner_id is not None:
-        return (
-            f"This removes the missing pending bank transaction{suffix}. "
-            "The surviving manual transfer remains linked."
-        )
-    return f"This removes the missing pending transaction{suffix}."
-
-
-def default_selections(policy: dict):
+def default_selections(policy: dict, *, prefer_cleared: bool = False):
     pending_effective = policy["pending_effective"]
-    if policy["cleared_effective"] is None:
+    cleared_effective = policy["cleared_effective"]
+    if cleared_effective is None:
         return {"payee": "pending", "transfer": "pending", "category": "pending", "memo": "pending", "flag": "pending"}
+    if prefer_cleared:
+        owner = policy["owner"] or (
+            "cleared" if cleared_effective["transfer_account_id"] is not None else "pending"
+        )
+        return {
+            "payee": "cleared" if policy.get("cleared_payee_assignable") else policy["preferred_payee"],
+            "transfer": owner,
+            "category": "cleared" if (cleared_effective["category"]["category_assigned"] or cleared_effective["category"]["allocations"]) else "pending",
+            "memo": "cleared" if cleared_effective["memo"] else "pending",
+            "flag": "cleared" if cleared_effective["flag"] is not None else "pending",
+        }
     if policy["transfer"]:
         owner = policy["owner"] or ("pending" if pending_effective["transfer_account_id"] is not None else "cleared")
         return {"payee": policy["preferred_payee"], "transfer": owner, "category": "pending" if pending_effective["category"]["category_assigned"] or pending_effective["category"]["allocations"] else "cleared", "memo": "pending" if pending_effective["memo"] else "cleared", "flag": "pending" if pending_effective["flag"] is not None else "cleared"}
@@ -407,10 +298,21 @@ def account_inference_ready(db: Session, account_id: int) -> bool:
     )
 
 
-def reconcile_inferred(db: Session, account_ids: set[int]) -> int:
+def reconcile_inferred(
+    db: Session,
+    account_ids: set[int],
+    *,
+    auto_hide_ids: set[int] | None = None,
+    exclude_source_ids: set[int] | None = None,
+) -> int:
     from app.services import bank_continuity
 
-    return bank_continuity.reconcile(db, account_ids)
+    return bank_continuity.reconcile(
+        db,
+        account_ids,
+        auto_hide_ids=auto_hide_ids,
+        exclude_source_ids=exclude_source_ids,
+    )
 
 
 def _resolve(
@@ -466,9 +368,17 @@ def resolve(
     selections: dict[str, str],
     row_edits=None,
 ) -> Transaction:
+    from app.services import bank_continuity
+
+    cleared = db.get(Transaction, cleared_id)
+    former_competitors = (
+        bank_continuity.competitors_for_target(db, cleared) - {pending_id}
+        if cleared is not None
+        else set()
+    )
     transaction = _resolve(db, pending_id, cleared_id, token, selections, row_edits)
     db.flush()
-    reconcile_inferred(db, {transaction.account_id})
+    reconcile_inferred(db, {transaction.account_id}, auto_hide_ids=former_competitors)
     db.flush()
     matching.reconcile(db, {transaction.account_id}, allow_automatic=True, expire_stale=True, transaction_ids={transaction.id})
     from app.services import ledger
@@ -479,40 +389,112 @@ def resolve(
     return transaction
 
 
-def disappear(
-    db: Session, pending_id: int, token: str, cleared_id: int | None = None
+def _release_pending_links(
+    db: Session, member_ids: set[int], *, reason: str, delete_all_matches: bool = False
 ) -> None:
-    from app.services import bank_continuity
+    from app.services import transfers
 
-    pending, cleared = _pair(db, pending_id, cleared_id)
-    candidate = cleared or _recommend(db, pending)[0]
-    if _token(db, pending, candidate) != token:
-        raise AppError(
-            "lifecycle_context_stale",
-            "The pending lifecycle context changed. Reopen it and review again.",
-            409,
-        )
-
-    member_ids = bank_continuity.members(db, pending.id)
-    chain_rows = list(db.scalars(select(Transaction).where(Transaction.id.in_(member_ids))).all())
-    for relation in db.scalars(
-        select(TransactionMatch).where(
-            (TransactionMatch.feed_transaction_id.in_(member_ids))
-            | (TransactionMatch.history_transaction_id.in_(member_ids))
-        )
-    ).all():
+    transfers.withdraw_automatic(db, member_ids, reason=reason, exact=False)
+    match_query = select(TransactionMatch).where(
+        (TransactionMatch.feed_transaction_id.in_(member_ids))
+        | (TransactionMatch.history_transaction_id.in_(member_ids))
+    )
+    if not delete_all_matches:
+        match_query = match_query.where(TransactionMatch.state.in_(("matched", "suggested")))
+    for relation in db.scalars(match_query).all():
+        if relation.state == "matched":
+            matching.restore_tolerance_partner_amount(db, relation)
         db.delete(relation)
-    for row in chain_rows:
+    for row in db.scalars(select(Transaction).where(Transaction.id.in_(member_ids))).all():
         if row.transfer_partner_id is not None:
             transfer_links.unlink(db, row)
-    account_id = pending.account_id
-    for row in chain_rows:
-        db.delete(row)
+
+
+def hide(db: Session, targets: list[Target]) -> None:
+    selected = ledger_projection.selected_targets(
+        db, targets, lambda item: "hide_pending" in item["allowed_actions"], scope="active"
+    )
+    account_ids: set[int] = set()
+    hidden_ids: set[int] = set()
+    for row, _, _ in selected:
+        account_ids.add(row.account_id)
+        hidden_ids.add(row.id)
+        _release_pending_links(db, {row.id}, reason="pending_hidden")
+        row.pending_resolved = True
     db.flush()
-    reconcile_inferred(db, {account_id})
+    reconcile_inferred(db, account_ids, exclude_source_ids=hidden_ids)
     db.flush()
-    matching.reconcile(db, {account_id}, allow_automatic=True, expire_stale=True, transaction_ids={cleared.id} if cleared else set())
+    matching.reconcile(db, account_ids, allow_automatic=True, expire_stale=True)
     db.flush()
+
+
+def unhide(db: Session, targets: list[Target]) -> None:
+    selected = ledger_projection.selected_targets(
+        db, targets, lambda item: "unhide_pending" in item["allowed_actions"], scope="hidden_pending"
+    )
+    for row, _, _ in selected:
+        row.pending_resolved = False
+    db.flush()
+
+
+def _delete_pending_chains(db: Session, rows: list[Transaction], *, reason: str) -> int:
+    from app.services import bank_continuity
+
+    deleted_ids: set[int] = set()
+    for row in rows:
+        if row.id in deleted_ids:
+            continue
+        member_ids = bank_continuity.members(db, row.id)
+        chain_rows = list(db.scalars(select(Transaction).where(Transaction.id.in_(member_ids))).all())
+        if any(item.status != "pending" or item.feed_historical_at is not None for item in chain_rows):
+            continue
+        _release_pending_links(db, member_ids, reason=reason, delete_all_matches=True)
+        for item in chain_rows:
+            db.delete(item)
+            deleted_ids.add(item.id)
+    if deleted_ids:
+        db.flush()
+    return len(deleted_ids)
+
+
+def prune_expired(db: Session, account_ids: set[int]) -> int:
+    if not account_ids:
+        return 0
+    cutoff = datetime.now() - timedelta(days=ledger_projection.MISSING_PENDING_GRACE_DAYS)
+    expired = list(
+        db.scalars(
+            select(Transaction).where(
+                Transaction.account_id.in_(account_ids),
+                Transaction.source == "plaid",
+                Transaction.status == "pending",
+                Transaction.feed_replacement_id.is_(None),
+                Transaction.feed_historical_at.is_(None),
+                Transaction.plaid_removed_at.is_not(None),
+                Transaction.plaid_removed_at < cutoff,
+                or_(
+                    Transaction.pending_replacement_id.is_(None),
+                    Transaction.pending_resolved.is_(True),
+                ),
+            )
+        ).all()
+    )
+    return _delete_pending_chains(db, expired, reason="pending_expired")
+
+
+def delete_hidden_for_disconnect(db: Session, account_id: int) -> int:
+    rows = list(
+        db.scalars(
+            select(Transaction).where(
+                Transaction.account_id == account_id,
+                Transaction.source == "plaid",
+                Transaction.status == "pending",
+                Transaction.feed_replacement_id.is_(None),
+                Transaction.feed_historical_at.is_(None),
+                Transaction.pending_resolved.is_(True),
+            )
+        ).all()
+    )
+    return _delete_pending_chains(db, rows, reason="account_disconnected")
 
 
 def read_context(
@@ -540,7 +522,6 @@ def read_context(
     return {
         "fixed_fields": ["transfer"] if policy["owner"] is not None else [],
         "blocking_reason": policy["blocking_reason"],
-        "disappearance_message": disappearance_message(db, pending),
         "pending": pending_row,
         "cleared": cleared_row,
         "rationale": rationale,

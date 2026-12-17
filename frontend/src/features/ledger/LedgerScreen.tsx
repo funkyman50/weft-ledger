@@ -7,7 +7,7 @@ import {
   useState,
 } from 'react'
 import type { FocusEvent, PointerEvent, ReactNode } from 'react'
-import { Download, Pencil, Redo, TriangleAlert, Undo, X } from 'lucide-react'
+import { Download, Pencil, Redo, Undo, X } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import {
   invalidateAccountAndTransactionQueries,
@@ -46,7 +46,7 @@ import { useTransferWorkflow } from './useTransferWorkflow'
 import { useLedgerWorkspace } from './useLedgerWorkspace'
 import { ScheduledPane } from './ScheduledPane'
 import { dateLabel } from './transactionDisplay'
-import { LoanDifferenceButton } from './LoanDifferenceButton'
+import { LedgerWarnings } from './LedgerWarnings'
 import { PayeeDefaultCategorySuggestionDialog } from './PayeeDefaultCategorySuggestionDialog'
 
 const LoanDetailsDialog = deferDialog(() => import('../accounts/LoanDetailsDialog').then((module) => module.LoanDetailsDialog), 'Loan details')
@@ -674,6 +674,16 @@ export function LedgerScreen() {
     emptyGroupFallbackRef.current = groupName
     requestWorkspaceAction(() => setSelectedAccountId(openAccounts[0]?.id ?? closedAccounts[0]?.id ?? null))
   }, [groupName, scopeAccounts.length, groupFallbackBlocked, requestWorkspaceAction, openAccounts, closedAccounts])
+  const hiddenCount = page.query.data ? page.query.data.excluded_count + page.query.data.hidden_pending_count : 0
+  const { changeScope } = page
+  const hiddenViewEmpty = page.scope === 'hidden' && page.query.isSuccess && !page.query.isFetching && hiddenCount === 0
+  const hiddenReturnRequestedRef = useRef(false)
+  useEffect(() => {
+    if (!hiddenViewEmpty) { hiddenReturnRequestedRef.current = false; return }
+    if (hiddenReturnRequestedRef.current || groupFallbackBlocked) return
+    hiddenReturnRequestedRef.current = true
+    requestWorkspaceAction(() => changeScope('active'))
+  }, [hiddenViewEmpty, groupFallbackBlocked, requestWorkspaceAction, changeScope])
   const { inspect: inspectHistory } = history
   useEffect(() => {
     if (history.ready) setHistoryRegistered(true)
@@ -876,6 +886,7 @@ export function LedgerScreen() {
         setReveal({ sourceId: source.id, partnerId: partner.id, accountId: partner.account_id })
         if (!accountInScope((accounts ?? []).find((account) => account.id === partner.account_id), selectedAccountId)) setSelectedAccountId(partner.account_id)
         page.clearFilters()
+        page.changeScope('active')
       }).catch((error) => { if (generation === revealGenerationRef.current) showNotice(error instanceof ApiError ? error.message : 'The linked transfer could not be located.') })
     })
   }, [accounts, hasRemainingWork, requestWorkspaceAction, page, selectedAccountId, showNotice])
@@ -897,6 +908,7 @@ export function LedgerScreen() {
         setReveal({ sourceId: current.sourceId, partnerId: partner.id, accountId: partner.account_id })
         if (!accountInScope((accounts ?? []).find((account) => account.id === partner.account_id), selectedAccountId)) setSelectedAccountId(partner.account_id)
         page.clearFilters()
+        page.changeScope('active')
         return
       }
       if (finalAttempt) {
@@ -1084,6 +1096,7 @@ export function LedgerScreen() {
                   locked={initializationPending && !resolvingFromInitialization}
                   transactions={editor.ledgerTransactions}
                   allCount={page.query.data?.all_count ?? 0}
+                  hiddenScope={page.activeScope === 'hidden'}
                   filteredCount={page.query.data?.filtered_count ?? 0}
                   pending={page.query.isPending}
                   payees={payees}
@@ -1162,26 +1175,25 @@ export function LedgerScreen() {
                   renderFooter={({ count, totalCents }) => !initializationPending && page.query.data && <footer className="bp-ledger-footer" inert={workspace.registerBlockedBySchedule}>
                     <div className="bp-ledger-action-row">
                       {(['transaction', 'transfer'] as const).map((entryOrigin) => <div className="bp-new-transaction-wrap" key={entryOrigin}><Button size="md" variant="quiet" disabled={workspace.newEntryDisabled || entryOrigin === 'transfer' && initializedOpenAccounts.length < 2} data-new-transaction-control={entryOrigin === 'transaction' || undefined} data-new-transfer-control={entryOrigin === 'transfer' || undefined} data-busy={transientBusy && !bulkStaged || undefined} title={entryOrigin === 'transfer' && initializedOpenAccounts.length < 2 ? 'Add another open, initialized account before creating a transfer.' : bulkStaged ? STAGED_CHANGES_NOTICE : transferWorkflow.queueActive ? 'Finish or exit the transfer queue first.' : undefined} onMouseDown={(event) => { if (event.button === 0 && editor.editingRef.current?.isNew) event.preventDefault() }} onClick={() => beginNewTransaction(entryOrigin)}>{entryOrigin === 'transfer' ? '+ New Transfer' : '+ New Transaction'}</Button></div>)}
-                      <div className="bp-button-group bp-ledger-history-actions"><Button size="md" variant="quiet" aria-label={history.undo.title} title={history.undo.title} disabled={!history.undo.ready} data-busy={historyTransientBusy && history.usable && Boolean(history.undo.action) || undefined} onClick={() => void history.undo.run()}><Undo aria-hidden="true" />Undo</Button><span aria-hidden="true" /><Button size="md" variant="quiet" aria-label={history.redo.title} title={history.redo.title} disabled={!history.redo.ready} data-busy={historyTransientBusy && history.usable && Boolean(history.redo.action) || undefined} onClick={() => void history.redo.run()}>Redo<Redo aria-hidden="true" /></Button></div>
-                      <div className="bp-ledger-filter-summary" role="status" aria-label="Transaction results">
-                        {page.filters.source === 'excluded'
-                          ? <Button size="md" variant="quiet" onClick={() => requestWorkspaceAction(() => page.changeFilter('source', 'all_active'))}>All ({page.query.data.active_count})</Button>
-                          : page.filters.source === 'all_active' && page.query.data.excluded_count > 0
-                            ? <Button size="md" variant="quiet" onClick={() => requestWorkspaceAction(() => page.changeFilter('source', 'excluded'))}>Excluded ({page.query.data.excluded_count})</Button>
-                            : null}
-                        {hasActiveLedgerFilters(page.activeFilters) && <>
-                          <i aria-hidden="true" />
-                          <span>Showing ({page.query.data.filtered_count})</span>
-                          <Button size="md" variant="quiet" onClick={() => requestWorkspaceAction(() => { cancelReveal(); transferWorkflow.abandon(); page.clearFilters() })}>Clear all filters</Button>
-                        </>}
-                      </div>
-                      {<div className="bp-ledger-statuses">
-                        {bankDifferences.map(({ account, difference }) => account.type === 'loan'
-                          ? <LoanDifferenceButton key={account.id} account={account} difference={difference} combined={combinedScopeSelected} onOpen={() => requestManagerEntry(() => setResolveAccount(account))} />
-                          : <span key={account.id} className="bp-cleared-discrepancy" tabIndex={0} title={`Bank-reported balance ${money(account.plaid_current_balance_cents!)}; Weft Cleared ${money(account.cleared_balance_cents!)}; difference ${money(difference, true)}; updated ${account.plaid_balance_updated_at ? new Date(account.plaid_balance_updated_at).toLocaleString() : 'time unavailable'}.`}><TriangleAlert aria-hidden="true" />{combinedScopeSelected ? `${account.name} · ` : ''}Bank difference {money(difference, true)}<span className="bp-visually-hidden">Cleared balance differs from the bank-reported balance.</span></span>)}
-                        {!combinedScopeSelected && (selectedAccount?.missing_pending_count ?? 0) > 0 && <span className="bp-ledger-warning"><i aria-hidden="true" />{selectedAccount?.missing_pending_count} missing pending excluded</span>}
+                      <div className="bp-button-group bp-ledger-history-actions"><Button size="md" variant="quiet" aria-label={history.undo.title} title={history.undo.title} disabled={!history.undo.ready} data-busy={historyTransientBusy && history.usable && Boolean(history.undo.action) || undefined} onClick={() => void history.undo.run()}><Undo aria-hidden="true" />Undo</Button><Button size="md" variant="quiet" aria-label={history.redo.title} title={history.redo.title} disabled={!history.redo.ready} data-busy={historyTransientBusy && history.usable && Boolean(history.redo.action) || undefined} onClick={() => void history.redo.run()}>Redo<Redo aria-hidden="true" /></Button></div>
+                      {hasActiveLedgerFilters(page.activeFilters) && <div className="bp-ledger-filter-summary" role="status" aria-label="Transaction results">
+                        <span>Showing ({page.query.data.filtered_count})</span>
+                        <Button size="md" variant="quiet" onClick={() => requestWorkspaceAction(() => { cancelReveal(); transferWorkflow.abandon(); page.clearFilters() })}>Clear all filters</Button>
+                      </div>}
+                      <div className="bp-ledger-statuses">
+                        <LedgerWarnings bankDifferences={bankDifferences} combined={combinedScopeSelected} missingPendingCount={combinedScopeSelected ? 0 : selectedAccount?.missing_pending_count ?? 0} onResolve={(account) => requestManagerEntry(() => setResolveAccount(account))} />
+                        {(hiddenCount > 0 || page.scope === 'hidden') && <Button
+                          className={`bp-ledger-toggle${page.scope === 'hidden' ? ' is-active' : ''}`}
+                          size="md"
+                          variant="quiet"
+                          aria-pressed={page.scope === 'hidden'}
+                          title={[page.query.data.excluded_count > 0 && `${page.query.data.excluded_count} excluded`, page.query.data.hidden_pending_count > 0 && `${page.query.data.hidden_pending_count} hidden pending`].filter(Boolean).join(', ') || undefined}
+                          onClick={() => requestWorkspaceAction(() => { cancelReveal(); transferWorkflow.abandon(); page.changeScope(page.scope === 'hidden' ? 'active' : 'hidden') })}
+                        >
+                          Hidden: {hiddenCount}
+                        </Button>}
                         <Button
-                          className={`bp-ledger-review${page.filters.status.needsReview ? ' is-active' : ''}`}
+                          className={`bp-ledger-toggle${page.filters.status.needsReview ? ' is-active' : ''}`}
                           size="md"
                           variant="quiet"
                           disabled={(combinedScopeSelected ? scopeNeedsReview : selectedAccount?.pending_count ?? 0) === 0 && !page.filters.status.needsReview}
@@ -1190,7 +1202,7 @@ export function LedgerScreen() {
                         >
                           Transactions to review: {combinedScopeSelected ? scopeNeedsReview : selectedAccount?.pending_count}
                         </Button>
-                      </div>}
+                      </div>
                     </div>
                     <div className="bp-ledger-balance-row">
                       {!combinedScopeSelected && selectedAccount?.type === 'credit' && (selectedAccount.plaid_available_balance_cents != null || selectedAccount.plaid_limit_cents != null) && <div className="bp-credit-availability">
@@ -1360,7 +1372,7 @@ export function LedgerScreen() {
         categories={categories}
         onClose={pendingWorkflow.close}
         onResolve={pendingWorkflow.resolve}
-        onDisappear={pendingWorkflow.disappear}
+        onHide={pendingWorkflow.hide}
         onChooseFromLedger={pendingWorkflow.chooseFromLedger}
         onRelationshipAction={pendingWorkflow.refreshRelationship}
       />}

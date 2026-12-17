@@ -30,7 +30,9 @@ import { ArrowDown, ArrowRightLeft, ArrowUp, Funnel, FunnelX, Info, ListOrdered,
 import { ApiError, apiClient } from '../../api/client'
 import { useUnlinkTransfer } from '../../api/hooks'
 import { Button } from '../../components/Button'
+import { DialogHeader } from '../../components/DialogHeader'
 import { FilterSelect, type FilterSelectOption } from '../../components/FilterSelect'
+import { Modal } from '../../components/Modal'
 import { usePickerPosition } from '../../components/pickerPosition'
 import type {
   Account,
@@ -130,6 +132,7 @@ function statusLabel(transaction: LedgerDisplayRow): string {
 }
 
 const MISSING_PENDING_TOOLTIP = 'Plaid stopped reporting this pending transaction. It remains visible but is excluded from Working Balance while awaiting a posted replacement.'
+const HIDDEN_PENDING_TOOLTIP = 'Hidden removed pending transaction. Excluded from balances; still eligible to auto-pair and automatically deleted after 14 days.'
 
 const DisplayCell = memo(({ cell, render }: {
   cell: Cell<LedgerDisplayRow, unknown>
@@ -188,6 +191,7 @@ interface LedgerTableProps {
   locked?: boolean
   transactions: LedgerDisplayRow[]
   allCount: number
+  hiddenScope: boolean
   filteredCount: number
   pending: boolean
   payees: Payee[]
@@ -307,9 +311,7 @@ function ColumnFilterPopover({
 
   const optionPairs = filterKey === 'source'
     ? [
-        ['all_active', 'All'],
-        ['excluded', 'Excluded bank imports'],
-        ['all_sources', 'All sources'],
+        ['all', 'All'],
         ['plaid', 'Plaid'],
         ['manual', 'Manual'],
         ['starting_balance', 'Starting balance'],
@@ -398,7 +400,7 @@ function ColumnFilterPopover({
         </div>
       )}
       <div className="bp-column-filter-actions">
-        <Button size="md" onClick={() => { onApply(filterKey === 'amount' ? { minimum: '', maximum: '' } : filterKey === 'source' ? 'all_active' : filterKey === 'range' ? 'all' : ''); onClose() }}>Clear</Button>
+        <Button size="md" onClick={() => { onApply(filterKey === 'amount' ? { minimum: '', maximum: '' } : filterKey === 'source' || filterKey === 'range' ? 'all' : ''); onClose() }}>Clear</Button>
         <Button size="md" variant="primary" type="submit">Apply</Button>
       </div>
     </form>,
@@ -430,6 +432,7 @@ export function LedgerRegisterTable({
   locked = false,
   transactions,
   allCount,
+  hiddenScope,
   filteredCount,
   pending,
   payees,
@@ -508,7 +511,7 @@ export function LedgerRegisterTable({
     clearQuickCreateError, quickCreatePending, quickCreateRecovery, quickCreateError, quickCreateBlocked,
     editTransactionId, finishEditing: onEditStarted, newEntryReveal, completeNewEntryReveal, navigationRevisionRef,
     update: onUpdate, moveMany: onMoveMany, deleteMany: onDeleteMany,
-    exclude: onExclude, restore: onRestore, manualClearance: onManualClearance,
+    exclude: onExclude, restore: onRestore, hidePending: onHidePending, unhidePending: onUnhidePending, manualClearance: onManualClearance,
     review: onReview, bulkApply: onBulkApply, toggleClearance: onToggleClearance,
   } = editorSession
   const [splitRecoveryReloading, setSplitRecoveryReloading] = useState(false)
@@ -516,7 +519,10 @@ export function LedgerRegisterTable({
   const [expandedSplitIds, setExpandedSplitIds] = useState<Set<number>>(() => new Set())
   const [focusedRowId, setFocusedRowId] = useState<number | null>(null)
   const [payeeEntry, setPayeeEntry] = useState<{ id: number; transaction: LedgerDisplayRow; origin: Element | null; generation: number; request: number } | null>(null)
-  const [contextMenu, setContextMenu] = useState<{ rows: LedgerRow[]; left: number; top: number; focusId: number } | null>(null)
+  const [contextMenu, setContextMenu] = useState<{ rows: LedgerRow[]; left: number; top: number; focusId: number; dialog?: 'restore' } | null>(null)
+  const [confirmHideRows, setConfirmHideRows] = useState<LedgerRow[] | null>(null)
+  const [confirmHidePending, setConfirmHidePending] = useState(false)
+  const confirmHideCancelRef = useRef<HTMLButtonElement>(null)
   const [revealedTransactionId, setRevealedTransactionId] = useState<number | null>(null)
   const [openFilter, setOpenFilter] = useState<{ columnId: string; anchor: HTMLElement } | null>(null)
   const [columnsMenuOpen, setColumnsMenuOpen] = useState(false)
@@ -603,7 +609,9 @@ export function LedgerRegisterTable({
     setFrozen: setSelectionFrozen,
   } = selection
   useEffect(() => {
-    if (editing) setContextMenu(null)
+    if (!editing) return
+    setContextMenu(null)
+    setConfirmHideRows(null)
   }, [editing])
   useEffect(() => {
     if (editing?.isNew) clearSelection()
@@ -642,6 +650,7 @@ export function LedgerRegisterTable({
     if (!locked) return
     setOpenFilter(null)
     setContextMenu(null)
+    setConfirmHideRows(null)
     clearSelection()
   }, [clearSelection, locked])
 
@@ -806,7 +815,7 @@ export function LedgerRegisterTable({
   useEffect(() => {
     if (scheduleSelected) clearSelection()
   }, [clearSelection, scheduleSelected])
-  const otherHistoryWork = Boolean(splitDraft || contextMenu || openFilter || columnsMenuOpen || !selectionReady || bulk.hasStagedChanges || bulk.phase !== 'idle' || bulk.outcomeUnknown || splitRecoveryReloading || quickCreateBlocked || writePending)
+  const otherHistoryWork = Boolean(splitDraft || contextMenu || confirmHideRows || openFilter || columnsMenuOpen || !selectionReady || bulk.hasStagedChanges || bulk.phase !== 'idle' || bulk.outcomeUnknown || splitRecoveryReloading || quickCreateBlocked || writePending)
   const historyBlocked = Boolean(editing || otherHistoryWork)
   const ordinaryEditorOnly = Boolean(editing && !editing.isNew && !otherHistoryWork)
   const historyRecoveryOwned = bulk.outcomeUnknown || splitRecoveryActive || quickCreateRecovery
@@ -835,6 +844,34 @@ export function LedgerRegisterTable({
     clearSelection()
     onOpenLifecycle(current)
   }, 'pending_lifecycle'), [clearSelection, onOpenLifecycle, requestRowAction])
+  const requestHidePending = useCallback((rows: LedgerRow[]) => {
+    if (rows.some((row) => row.hide_confirmation_reason)) {
+      setConfirmHideRows(rows)
+      return
+    }
+    void onHidePending(rows.map((row) => ({ id: row.id, edit_token: row.edit_token }))).catch((error) => {
+      onError(error instanceof Error ? error.message : 'The pending transaction could not be hidden.')
+    })
+  }, [onError, onHidePending])
+  const hideRowPending = useCallback((transaction: LedgerRow) => requestRowAction(transaction.id, (current) => {
+    clearSelection()
+    requestHidePending([current])
+  }, 'hide_pending'), [clearSelection, requestHidePending, requestRowAction])
+  const unhideRowPending = useCallback((transaction: LedgerRow) => requestRowAction(transaction.id, (current) => {
+    clearSelection()
+    void onUnhidePending([{ id: current.id, edit_token: current.edit_token }]).catch((error) => {
+      onError(error instanceof Error ? error.message : 'The pending transaction could not be unhidden.')
+    })
+  }, 'unhide_pending'), [clearSelection, onError, onUnhidePending, requestRowAction])
+  const restoreRow = useCallback((transaction: LedgerRow) => requestRowAction(transaction.id, (current) => {
+    if (editingRef.current || splitDraftRef.current) { onError('Save or cancel the current transaction first'); return }
+    const currentSelection = selectionRef.current
+    if (!currentSelection.selectionReady || currentSelection.phase !== 'idle') { onError('Wait for the selected transactions to finish refreshing.'); return }
+    if (bulk.hasStagedChanges) { onError(STAGED_CHANGES_NOTICE); return }
+    clearSelection()
+    setFocusedRowId(current.id)
+    setContextMenu({ rows: [current], left: 0, top: 0, focusId: current.id, dialog: 'restore' })
+  }, 'restore'), [bulk.hasStagedChanges, clearSelection, editingRef, onError, requestRowAction, splitDraftRef])
   const { mutateAsync: unlinkTransfer } = useUnlinkTransfer()
   const unlinkFromBadge = useCallback(async (context: TransactionConnectionsContext) => {
     if (relationshipCommandsBlocked || !context.transfer) throw new Error('Finish the active ledger work before unlinking.')
@@ -1026,8 +1063,10 @@ export function LedgerRegisterTable({
         cell: ({ row }: CellContext<LedgerDisplayRow, unknown>) => {
           const transaction = row.original
           const pinned = isPinnedTransaction(transaction)
+          const hidden = !('is_draft' in transaction) && transaction.allowed_actions.includes('unhide_pending')
+          const tooltip = hidden ? HIDDEN_PENDING_TOOLTIP : MISSING_PENDING_TOOLTIP
           return transaction.missing_pending
-            ? <span className="bp-status bp-status-pending bp-status-missing" tabIndex={0} title={MISSING_PENDING_TOOLTIP} aria-label={MISSING_PENDING_TOOLTIP}>{statusLabel(transaction)}</span>
+            ? <span className="bp-status bp-status-pending bp-status-missing" tabIndex={0} title={tooltip} aria-label={tooltip}>{statusLabel(transaction)}</span>
             : <span className={`bp-status bp-status-${pinned ? 'unmatched' : transaction.manually_cleared ? 'cleared' : transaction.status}`}>{pinned ? <UnmatchedStatus /> : statusDisplay(transaction)}</span>
         },
         size: 85,
@@ -1041,7 +1080,7 @@ export function LedgerRegisterTable({
         cell: ({ row }: CellContext<LedgerDisplayRow, unknown>) => (
           <span className="bp-row-actions">
             {!('is_draft' in row.original) && <>
-              <MatchButton transaction={row.original} disabled={relationshipCommandsBlocked} onOpen={openRowMatch} onInspectConnections={inspectRowConnections} onResolveLifecycle={openRowLifecycle} />
+              <MatchButton transaction={row.original} disabled={relationshipCommandsBlocked} onOpen={openRowMatch} onInspectConnections={inspectRowConnections} onHidePending={hideRowPending} onUnhidePending={unhideRowPending} onRestore={restoreRow} />
               <RowStateButton
                 transaction={row.original}
                 disabled={stateCommandsBlocked || writePending || bulk.hasStagedChanges || bulkWorkflowActive}
@@ -1062,7 +1101,7 @@ export function LedgerRegisterTable({
         enableSorting: false,
       },
     ] satisfies ColumnDef<LedgerDisplayRow>[]).filter((column) => (showBankDescription || column.id !== 'description') && (showTransferColumn || column.id !== 'transfer')),
-    [requestRowAction, payeeNames, accountById, accountId, aggregatePending, balanceBoundaryId, balanceCutoff, bulk.hasStagedChanges, bulkWorkflowActive, chronologicalSorting, defaultSorting, displayDateFormatter, onError, openRowLifecycle, openRowMatch, inspectRowConnections, relationshipCommandsBlocked, onReview, onToggleClearance, onUpdate, onGoToTransfer, unlinkFromBadge, pendingRowIds, separateAmountColumns, showBankDescription, showRunningBalance, showTransferColumn, sorting, stateCommandsBlocked, writePending],
+    [requestRowAction, payeeNames, accountById, accountId, aggregatePending, balanceBoundaryId, balanceCutoff, bulk.hasStagedChanges, bulkWorkflowActive, chronologicalSorting, defaultSorting, displayDateFormatter, onError, hideRowPending, unhideRowPending, restoreRow, openRowMatch, inspectRowConnections, relationshipCommandsBlocked, onReview, onToggleClearance, onUpdate, onGoToTransfer, unlinkFromBadge, pendingRowIds, separateAmountColumns, showBankDescription, showRunningBalance, showTransferColumn, sorting, stateCommandsBlocked, writePending],
   )
   const table = useReactTable({
     data: transactions,
@@ -1641,7 +1680,7 @@ export function LedgerRegisterTable({
     const source = transactionSource(row.original)
     const editableFields = row.original.editable_fields
     const rowClasses = [
-      row.original.approved === false ? 'needs-review' : '',
+      row.original.approved === false && !hiddenScope ? 'needs-review' : '',
       row.original.missing_pending ? 'pending-disappeared' : '',
       lifecyclePickerPending && row.original.id !== lifecyclePickerPending.id && !(row.original.source === 'plaid' && (row.original.status === 'cleared' || row.original.status === 'reconciled')) ? 'is-lifecycle-ineligible' : '',
       lifecyclePickerPending && row.original.id !== lifecyclePickerPending.id && row.original.source === 'plaid' && (row.original.status === 'cleared' || row.original.status === 'reconciled') ? 'is-lifecycle-eligible' : '',
@@ -2170,7 +2209,9 @@ export function LedgerRegisterTable({
         </table>
         {ledgerRows.length === 0 && draftRow === null && (
           <div className="bp-grid-empty-results" role="status">
-            {allCount === 0
+            {allCount === 0 && hiddenScope
+              ? <strong>No hidden transactions.</strong>
+              : allCount === 0
               ? <><strong>No transactions yet</strong><span>Add a transaction to get started.</span></>
               : <strong>No transactions match these filters.</strong>}
           </div>
@@ -2186,6 +2227,26 @@ export function LedgerRegisterTable({
       </div>
       {renderFooter({ count: selectedTransactionIds.size, totalCents: selectedTotalCents })}
       {entryExit.dialog && <NewEntryExitDialog noun="transaction" issues={entryExit.dialog.issues} onContinue={entryExit.continueEditing} onDiscard={entryExit.discard} />}
+      {confirmHideRows && <Modal size="sm" role="alertdialog" labelledBy="hide-pending-confirm-title" initialFocusRef={confirmHideCancelRef} onRequestClose={() => { if (!confirmHidePending) setConfirmHideRows(null) }}>
+        <DialogHeader
+          titleId="hide-pending-confirm-title"
+          title={confirmHideRows.length === 1 ? 'Hide pending transaction?' : `Hide ${confirmHideRows.length} pending transactions?`}
+          subtitle={confirmHideRows.length === 1 ? `${confirmHideRows[0].payee_name?.trim() || confirmHideRows[0].description.trim() || 'Untitled transaction'} · ${money(confirmHideRows[0].amount_cents)}` : `${confirmHideRows.length} pending transactions`}
+          closeDisabled={confirmHidePending}
+          onClose={() => setConfirmHideRows(null)}
+        />
+        <div className="bp-dialog-body"><div className="bp-callout bp-callout--warning">{[...new Set(confirmHideRows.map((row) => row.hide_confirmation_reason).filter((value): value is string => Boolean(value)))].join(' ')}</div></div>
+        <div className="bp-dialog-footer">
+          <Button ref={confirmHideCancelRef} size="lg" disabled={confirmHidePending} onClick={() => setConfirmHideRows(null)}>Cancel</Button>
+          <Button size="lg" variant="danger" busy={confirmHidePending} disabled={confirmHidePending} onClick={() => {
+            setConfirmHidePending(true)
+            void onHidePending(confirmHideRows.map((row) => ({ id: row.id, edit_token: row.edit_token })))
+              .then(() => setConfirmHideRows(null))
+              .catch((error) => onError(error instanceof Error ? error.message : 'The pending transaction could not be hidden.'))
+              .finally(() => setConfirmHidePending(false))
+          }}>{confirmHidePending ? 'Hiding…' : confirmHideRows.length === 1 ? 'Hide pending' : `Hide ${confirmHideRows.length} pending`}</Button>
+        </div>
+      </Modal>}
       {contextMenu && !editing && <LedgerContextMenu
         rows={contextMenu.rows}
         accounts={accounts}
@@ -2202,6 +2263,8 @@ export function LedgerRegisterTable({
         onDelete={onDeleteMany}
         onExclude={onExclude}
         onRestore={() => onRestore(contextMenu.rows.map((row) => ({ id: row.id, edit_token: row.edit_token })))}
+        onHidePending={requestHidePending}
+        onUnhidePending={onUnhidePending}
         onClearance={onToggleClearance}
         onReview={onReview}
         onManualClearance={onManualClearance}
@@ -2219,6 +2282,7 @@ export function LedgerRegisterTable({
           else onStartFindTransferQueue(rows.map((row) => ({ id: row.id, edit_token: row.edit_token })))
         }}
         onInspectConnections={inspectRowConnections}
+        initialDialog={contextMenu.dialog}
         onGoToTransfer={onGoToTransfer}
         onError={onError}
       />}

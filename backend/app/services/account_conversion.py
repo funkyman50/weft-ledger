@@ -28,6 +28,7 @@ from app.services import account_initialization as initialization
 from app.services import (
     accounts,
     ledger,
+    pending_lifecycle,
     ledger_history,
     ledger_projection,
     payees,
@@ -1776,13 +1777,15 @@ def _disconnect(
         ).all()
         active_pending = [
             row for row in active_rows
-            if row.status == "pending" and row.plaid_removed_at is None
+            if row.status == "pending" and row.plaid_removed_at is None and not ledger_projection.hidden_pending(row)
         ]
         if not close_account and any(ledger_projection.missing_pending(row) for row in active_rows):
             raise AppError("disconnect_missing_pending", "Resolve missing pending transactions before disconnecting the bank.", 422)
         if active_pending and not freeze_pending:
             raise AppError("disconnect_pending_confirmation", "Choose how pending bank transactions should be frozen before disconnecting.", 422)
         item = revoke_item(link)
+        pending_lifecycle.delete_hidden_for_disconnect(db, account_id)
+        db.flush()
         now = datetime.now()
         for row in db.scalars(
             select(Transaction).where(

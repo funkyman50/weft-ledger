@@ -424,6 +424,8 @@ export function useLedgerEditor({
   const deleteMany = useCallback((targets: LedgerTarget[]) => runContextCommand<{ status: string }>('/api/transactions/bulk-delete', { targets }), [runContextCommand])
   const exclude = useCallback((target: LedgerTarget) => runContextCommand<LedgerRow>('/api/transactions/exclude', { targets: [target] }), [runContextCommand])
   const restore = useCallback((targets: LedgerTarget[]) => runContextCommand<{ status: string }>('/api/transactions/restore', { targets }), [runContextCommand])
+  const hidePending = useCallback((targets: LedgerTarget[]) => runContextCommand<{ status: string }>('/api/transactions/pending-lifecycle/hide', { targets }), [runContextCommand])
+  const unhidePending = useCallback((targets: LedgerTarget[]) => runContextCommand<{ status: string }>('/api/transactions/pending-lifecycle/unhide', { targets }), [runContextCommand])
 
   const refreshManualClear = useCallback(async () => {
     const freshAccounts = await apiClient.get<Account[]>('/api/accounts')
@@ -876,7 +878,7 @@ export function useLedgerEditor({
     createQuickPayee, recoverQuickCreate, clearQuickCreateError, quickCreatePending, quickCreateRecovery, quickCreateError,
     finishTransferDraft, finishTransferSaved, ledgerTransactions,
     quickCreateBlocked: quickCreatePending || quickCreateRecovery,
-    bulkApply, update, moveMany, deleteMany, exclude, restore, manualClearance, review, toggleClearance,
+    bulkApply, update, moveMany, deleteMany, exclude, restore, hidePending, unhidePending, manualClearance, review, toggleClearance,
     creatingTransaction, manualClearPending, manualClearRecovery, recoverManualClear,
     newEntryReveal, completeNewEntryReveal, navigationRevisionRef,
     followScheduledEntry: (row: LedgerRow) => refreshCreated(row, viewKey, -1),

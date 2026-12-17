@@ -13,7 +13,7 @@ from app.models import (
     TransactionMatch,
 )
 from app.schemas import LedgerFilter, Target
-from app.services import commands, ledger, ledger_history, ledger_projection, payees
+from app.services import bank_continuity, commands, ledger, ledger_history, ledger_projection, payees, pending_lifecycle
 from app.services import transaction_matching as matching
 from sqlalchemy import select
 
@@ -283,6 +283,51 @@ class TransactionReconciliationHandlerTests(unittest.TestCase):
             self.assertIn("edit", single["allowed_actions"])
             self.assertNotIn(bank.id, {row["id"] for row in page["rows"]})
         self.assertEqual(relation.state, "matched")
+
+    def test_weekly_same_amount_purchases_stay_sticky_and_pair_next_week(self):
+        account = self._account("Credit")
+        self._link(account)
+        raw_pending = {"name": "Caribou Coffee", "merchant_name": "Caribou Coffee", "pending": True}
+        raw_posted = {"name": "Caribou Coffee", "merchant_name": "Caribou Coffee", "pending": False}
+
+        week1_pending = self._plaid(account, "w1-p", when=date(2026, 12, 7))
+        week1_pending.amount_cents = -1262
+        week1_pending.status = "pending"
+        week1_pending.approved = True
+        week1_pending.plaid_removed_at = datetime.now() - timedelta(days=2)
+        week1_pending.plaid_raw = raw_pending
+
+        week1_posted = self._plaid(account, "w1-c", when=date(2026, 12, 8))
+        week1_posted.amount_cents = -1262
+        week1_posted.plaid_raw = raw_posted
+        self.db.flush()
+
+        self.assertEqual(bank_continuity.reconcile(self.db, {account.id}), 1)
+        self.assertEqual(week1_pending.feed_replacement_id, week1_posted.id)
+
+        week2_pending = self._plaid(account, "w2-p", when=date(2026, 12, 14))
+        week2_pending.amount_cents = -1262
+        week2_pending.status = "pending"
+        week2_pending.approved = True
+        week2_pending.plaid_raw = raw_pending
+        self.db.flush()
+
+        # Week 2 pending arriving 6 days after week 1 posted must not withdraw week 1's inference.
+        self.assertEqual(bank_continuity.reconcile(self.db, {account.id}), 0)
+        self.assertEqual(week1_pending.feed_replacement_id, week1_posted.id)
+
+        week2_pending.plaid_removed_at = datetime.now()
+        week2_posted = self._plaid(account, "w2-c", when=date(2026, 12, 15))
+        week2_posted.amount_cents = -1262
+        week2_posted.plaid_raw = raw_posted
+        self.db.flush()
+
+        self.assertEqual(
+            pending_lifecycle.reconcile_inferred(self.db, {account.id}, auto_hide_ids={week2_pending.id}),
+            1,
+        )
+        self.assertEqual(week2_pending.feed_replacement_id, week2_posted.id)
+        self.assertTrue(week2_posted.approved)
 
 
 if __name__ == "__main__":

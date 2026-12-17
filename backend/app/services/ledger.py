@@ -584,6 +584,7 @@ def bulk_move(db: Session, targets: list[Target], destination_account_id: int) -
         target = payee_identity.target(db, projected["transfer_account_id"])
         if target is not None and target.id == destination.id:
             raise AppError("transfer_move_target", "A transfer cannot move into its target account.", 422)
+        matching.release_hidden_pending_match(db, transaction)
         transaction.account_id = destination.id
         transaction.match_tolerance_cents = 0
         if destination_uses_plaid_workflow:
@@ -601,6 +602,7 @@ def bulk_delete(db: Session, targets: list[Target]) -> None:
     account_ids = {transaction.account_id for transaction, _, _ in selected}
     for transaction, _, _ in selected:
         matching.assert_deletable(db, transaction)
+        matching.release_hidden_pending_match(db, transaction)
         transfer_links.unlink(db, transaction)
         db.delete(transaction)
     db.flush()
@@ -911,6 +913,8 @@ def edit_transaction(db: Session, transaction_id: int, payload: TransactionUpdat
         projected["editable_fields"],
     )
     validate_metadata_values(db, values)
+    if "amount_cents" in values and values["amount_cents"] != txn.amount_cents:
+        matching.release_hidden_pending_match(db, txn)
     for field, value in values.items():
         if field not in METADATA_FIELDS:
             setattr(txn, field, value)

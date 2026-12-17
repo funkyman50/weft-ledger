@@ -182,7 +182,7 @@ export function PendingLifecycleDialog({
   categories,
   onClose,
   onResolve,
-  onDisappear,
+  onHide,
   onChooseFromLedger,
   onRelationshipAction,
 }: {
@@ -191,20 +191,20 @@ export function PendingLifecycleDialog({
   categories: CategoryTree[]
   onClose: () => void
   onResolve: (selections: PendingLifecycleSelections, edits: ComparisonRowEdits) => Promise<void>
-  onDisappear: () => Promise<void>
+  onHide: () => Promise<void>
   onChooseFromLedger: () => void
   onRelationshipAction?: (relation: PendingLifecycleContext['history_relations'][number]) => Promise<void>
 }) {
-  const [pendingAction, setPendingAction] = useState<'resolve' | 'disappear' | 'relationship' | null>(null)
-  const [confirmingDisappear, setConfirmingDisappear] = useState(false)
-  const disappearCancelRef = useRef<HTMLButtonElement>(null)
-  const disappearTriggerRef = useRef<HTMLButtonElement>(null)
-  useEffect(() => { if (confirmingDisappear) disappearCancelRef.current?.focus() }, [confirmingDisappear])
-  const cancelDisappear = () => {
+  const [pendingAction, setPendingAction] = useState<'resolve' | 'hide' | 'relationship' | null>(null)
+  const [confirmingHide, setConfirmingHide] = useState(false)
+  const hideCancelRef = useRef<HTMLButtonElement>(null)
+  const hideTriggerRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => { if (confirmingHide) hideCancelRef.current?.focus() }, [confirmingHide])
+  const cancelHide = () => {
     const previousFocus = document.activeElement
-    setConfirmingDisappear(false)
+    setConfirmingHide(false)
     requestAnimationFrame(() => {
-      if (document.activeElement === previousFocus || document.activeElement === document.body) disappearTriggerRef.current?.focus({ preventScroll: true })
+      if (document.activeElement === previousFocus || document.activeElement === document.body) hideTriggerRef.current?.focus({ preventScroll: true })
     })
   }
   const [error, setError] = useState<string | null>(null)
@@ -234,7 +234,7 @@ export function PendingLifecycleDialog({
     if (!cleared || !field || (field === 'category_id' && hasSplit)) return fallback
     return <ComparisonMetadataField field={field} label={`Cleared ${field === 'payee_id' ? 'Payee' : field === 'category_id' ? 'Category' : 'Memo'}`} value={edits[field] !== undefined ? edits[field]! : cleared[field]} payees={payees} categories={categories} disabled={Boolean(pendingAction) || Boolean(discardAction) || !cleared.allowed_actions.includes('edit') || !cleared.editable_fields.includes(field)} onChange={change} />
   }
-  const run = async (action: 'resolve' | 'disappear' | 'relationship', callback: () => Promise<void>) => {
+  const run = async (action: 'resolve' | 'hide' | 'relationship', callback: () => Promise<void>) => {
     if (pendingAction) return
     setPendingAction(action)
     setError(null)
@@ -258,8 +258,13 @@ export function PendingLifecycleDialog({
     { key: 'memo_source', label: 'Memo', pending: valueLabel(pending.memo), cleared: valueLabel(cleared.memo) },
     { key: 'flag_source', label: 'Flag', pending: flagDisplay(pending.flag), cleared: flagDisplay(cleared.flag), differs: pending.flag !== cleared.flag },
   ] : []
+  const canHide = pending.allowed_actions.includes('hide_pending')
+  const triggerHide = () => {
+    if (pending.hide_confirmation_reason) setConfirmingHide(true)
+    else void run('hide', onHide)
+  }
   return <Modal size="lg" labelledBy="pending-lifecycle-title" onRequestClose={() => { if (discardAction) setDiscardAction(null); else if (!pendingAction) guard(onClose) }}>
-    <DialogHeader titleId="pending-lifecycle-title" title="Resolve pending transaction" subtitle={cleared ? 'Choose which row supplies editable fields. Confirming resolves the pending transaction and marks the resulting transaction Reviewed. Cleared Plaid details replace the missing pending row.' : 'Choose the cleared transaction that replaces this pending row, or remove it.'} onClose={() => guard(onClose)} closeDisabled={Boolean(pendingAction) || Boolean(discardAction)} />
+    <DialogHeader titleId="pending-lifecycle-title" title="Resolve pending transaction" subtitle={cleared ? 'Choose which row supplies editable fields. Confirming resolves the pending transaction and marks the resulting transaction Reviewed. Cleared Plaid details replace the missing pending row.' : `Choose the cleared transaction that replaces this pending row${canHide ? ', or hide it' : ''}.`} onClose={() => guard(onClose)} closeDisabled={Boolean(pendingAction) || Boolean(discardAction)} />
     <div className="bp-dialog-body">
       {cleared ? <>
         <TransactionComparison ariaLabel="Pending and cleared transaction comparison" leftHeading={<><LedgerSourceIcon source="plaid" /><strong>Pending</strong></>} rightHeading={<><LedgerSourceIcon source="plaid" /><strong>Cleared</strong></>}>
@@ -284,12 +289,12 @@ export function PendingLifecycleDialog({
         {context.rationale && <div className="bp-callout bp-callout--warning">{context.rationale}</div>}
       </> : <p className="bp-dialog-copy">No likely cleared transaction was found.</p>}
       {context.history_relations.map((relation) => <p className="bp-note" key={relation.id}>{relation.feed_transaction_id === pending.id ? 'Pending' : 'Cleared'} row has a {relation.state} history relationship. <Button size="sm" variant="quiet" disabled={Boolean(pendingAction)} onClick={() => guard(() => { void run('relationship', () => onRelationshipAction ? onRelationshipAction(relation) : Promise.resolve()) })}>{relation.state === 'matched' ? 'Unmatch history transaction' : 'Dismiss suggestion'}</Button></p>)}
-      {confirmingDisappear && <div className="bp-callout bp-callout--danger">
-        <strong>Remove this pending transaction?</strong>
-        <p>{context.disappearance_message}</p>
+      {confirmingHide && pending.hide_confirmation_reason && <div className="bp-callout bp-callout--danger">
+        <strong>Hide this pending transaction?</strong>
+        <p>{pending.hide_confirmation_reason}</p>
         <div className="bp-callout-actions">
-          <Button ref={disappearCancelRef} size="md" disabled={Boolean(pendingAction)} onClick={cancelDisappear}>Cancel</Button>
-          <Button size="md" variant="danger" busy={pendingAction === 'disappear'} disabled={Boolean(pendingAction)} onClick={() => void run('disappear', onDisappear)}>{pendingAction === 'disappear' ? 'Removing…' : 'Remove'}</Button>
+          <Button ref={hideCancelRef} size="md" disabled={Boolean(pendingAction)} onClick={cancelHide}>Cancel</Button>
+          <Button size="md" variant="danger" busy={pendingAction === 'hide'} disabled={Boolean(pendingAction)} onClick={() => void run('hide', onHide)}>{pendingAction === 'hide' ? 'Hiding…' : 'Hide pending'}</Button>
         </div>
       </div>}
       {discardAction && <div className="bp-callout bp-callout--warning" role="alert"><p>Discard your unsaved cleared-transaction edits?</p><div className="bp-callout-actions"><Button size="md" onClick={() => setDiscardAction(null)}>Keep editing</Button><Button size="md" variant="danger" onClick={() => { const action = discardAction; setDiscardAction(null); setEdits({}); action() }}>Discard edits</Button></div></div>}
@@ -299,7 +304,7 @@ export function PendingLifecycleDialog({
     </div>
     <div className="bp-dialog-footer">
       <Button size="lg" onClick={() => guard(onClose)} disabled={Boolean(pendingAction) || Boolean(discardAction)}>Cancel</Button>
-      <Button ref={disappearTriggerRef} size="lg" disabled={Boolean(pendingAction) || Boolean(discardAction) || confirmingDisappear} onClick={() => guard(() => setConfirmingDisappear(true))}>Charge disappeared</Button>
+      {canHide && <Button ref={hideTriggerRef} size="lg" busy={pendingAction === 'hide' && !confirmingHide} disabled={Boolean(pendingAction) || Boolean(discardAction) || confirmingHide} onClick={() => guard(triggerHide)}>{pendingAction === 'hide' && !confirmingHide ? 'Hiding…' : 'Hide pending'}</Button>}
       {cleared
         ? <Button size="lg" variant="primary" busy={pendingAction === 'resolve'} disabled={Boolean(pendingAction) || Boolean(discardAction) || !selections.payee_source || context.blocking_reason !== null} onClick={() => selections.payee_source && void run('resolve', () => onResolve(selections as PendingLifecycleSelections, edits))}>{pendingAction === 'resolve' ? 'Resolving…' : 'Resolve as cleared'}</Button>
         : <Button size="lg" variant="primary" disabled={Boolean(pendingAction) || context.blocking_reason !== null} onClick={() => guard(onChooseFromLedger)}>Choose from ledger</Button>}

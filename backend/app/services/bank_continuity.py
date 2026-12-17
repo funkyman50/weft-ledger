@@ -1,9 +1,9 @@
 import hashlib
 import json
-from bisect import bisect_left, bisect_right
 from collections import Counter
 from datetime import datetime, timedelta
 from itertools import batched
+from typing import NamedTuple
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
@@ -170,15 +170,12 @@ def associate(db, source, target, kind, selections=None):
     source_match, target_match = _match(db, source), _match(db, target)
     if source_match and target_match and source_match.history_transaction_id != target_match.history_transaction_id:
         raise AppError("lifecycle_planned_match_conflict", "Unmatch one planned transaction before resolving this lifecycle.", 409)
-    selected = selections or {f"{field}_source": choice for field, choice in pending_lifecycle.default_selections(policy).items()}
-    if kind != "explicit":
-        if (first["category"]["category_assigned"] and second["category"]["category_assigned"]
-            and allocations.semantic(first["category"]) != allocations.semantic(second["category"])):
-            record_lifecycle(db, "bank_continuity", "blocked", "category_conflict", account_id=source.account_id, transaction_id=source.id, candidate_id=target.id, association_kind=kind)
-            return None
-        if any(first[field] and second[field] and first[field] != second[field] for field in ("memo", "flag")):
-            record_lifecycle(db, "bank_continuity", "blocked", "metadata_conflict", account_id=source.account_id, transaction_id=source.id, candidate_id=target.id, association_kind=kind)
-            return None
+    selected = selections or {
+        f"{field}_source": choice
+        for field, choice in pending_lifecycle.default_selections(
+            policy, prefer_cleared=kind != "explicit" and target.approved
+        ).items()
+    }
     first, second = ledger_projection.effective_facts(db, source), ledger_projection.effective_facts(db, target)
     if source.transfer_partner_id is not None:
         partner = db.get(Transaction, source.transfer_partner_id)
@@ -215,10 +212,15 @@ def associate(db, source, target, kind, selections=None):
     db.add(record)
     source.feed_replacement_id = target.id
     source.pending_replacement_id = None
+    source.pending_resolved = False
     if target.status != "pending":
         target.manually_cleared = False
     source.manually_cleared = False
-    target.approved = (target.approved or source.approved) if kind == "inferred_pending" else (source.approved and source.amount_cents == target.amount_cents)
+    target.approved = (
+        (target.approved or source.approved)
+        if kind == "inferred_pending"
+        else ((target.approved or source.approved) and source.amount_cents == target.amount_cents)
+    )
     if kind in ("provider", "explicit"):
         target.pending_resolved = True
     _refresh(db, source, target)
@@ -245,73 +247,32 @@ def available_bank_row(row, now, *, retained=False):
                  or (row.status in ("cleared", "reconciled") and row.plaid_removed_at is None)))
 
 
+def _raw_text(row, field):
+    return str((row.plaid_raw or {}).get(field) or "").strip().casefold()
+
+
+def _merchant_contradicts(source, target):
+    left, right = _raw_text(source, "merchant_name"), _raw_text(target, "merchant_name")
+    return bool(left and right and left != right)
+
+
+def _merchant_agrees(source, target):
+    for field in ("merchant_name", "name"):
+        left, right = _raw_text(source, field), _raw_text(target, field)
+        if left and right:
+            return left == right
+    return False
+
+
 def _pending_name_agrees(source, target):
     matched = False
     for field in ("merchant_name", "name"):
-        left = str((source.plaid_raw or {}).get(field) or "").strip().casefold()
-        right = str((target.plaid_raw or {}).get(field) or "").strip().casefold()
+        left, right = _raw_text(source, field), _raw_text(target, field)
         if left and right:
             if left != right:
                 return False
             matched = True
     return matched
-
-
-def _merchant_pairs(db, pool, active, now):
-    components, settled, complex_members = {}, set(), set()
-    for record in active:
-        component = components.get(record.source_transaction_id)
-        if component is None:
-            component = members(db, record.source_transaction_id)
-            components.update((identifier, component) for identifier in component)
-        if record.kind in ("provider", "explicit"):
-            settled.update(component)
-        elif record.kind == "inferred_pending" or len(component) > 2:
-            complex_members.update(component)
-    context = [row for row in pool if row.id not in settled and not row.pending_resolved
-               and (row.feed_replacement_id is None or row.id in components)
-               and available_bank_row(row, now, retained=True)]
-    merchants = {row.id: str((row.plaid_raw or {}).get("merchant_name") or "").strip().casefold() for row in context}
-    by_amount = {}
-    for row in context:
-        by_amount.setdefault(row.amount_cents, []).append(row)
-    for rows in by_amount.values():
-        rows.sort(key=lambda row: row.date)
-    checked, pairs = {}, set()
-    for source in context:
-        if source.status != "pending" or not merchants[source.id]:
-            continue
-        rows = by_amount[source.amount_cents]
-        distance = timedelta(days=4 if source.plaid_removed_at is not None else 0)
-        start = bisect_left(rows, source.date - distance, key=lambda row: row.date)
-        stop = bisect_right(rows, source.date + distance, key=lambda row: row.date)
-        for target in rows[start:stop]:
-            if target.status == "pending" or merchants[source.id] != merchants[target.id]:
-                continue
-            window_start = bisect_left(rows, min(source.date, target.date) - timedelta(days=7), key=lambda row: row.date)
-            window_stop = bisect_right(rows, max(source.date, target.date) + timedelta(days=7), key=lambda row: row.date)
-            groups = {}
-            for row in rows[window_start:window_stop]:
-                merchant = merchants[row.id]
-                if not merchant or row.id in complex_members:
-                    break
-                groups.setdefault(merchant, []).append(row)
-            else:
-                for group in groups.values():
-                    pending = [row for row in group if row.status == "pending"]
-                    posted = [row for row in group if row.status != "pending"]
-                    if len(pending) != 1 or len(posted) != 1:
-                        break
-                    pending_row, posted_row = pending[0], posted[0]
-                    key = pending_row.id, posted_row.id
-                    if key not in checked:
-                        checked[key] = (abs((pending_row.date - posted_row.date).days) <= (4 if pending_row.plaid_removed_at is not None else 0)
-                                        and not rejected(db, pending_row, posted_row))
-                    if not checked[key]:
-                        break
-                else:
-                    pairs.add((source.id, target.id))
-    return frozenset(pairs)
 
 
 def _pair_block_reason(db, source, target, kind, now):
@@ -342,36 +303,180 @@ def _pair_block_reason(db, source, target, kind, now):
         return "stage_mismatch"
     elif distance > (4 if source.plaid_removed_at is not None else 0):
         return "date_window"
+    elif not continuing and source.plaid_removed_at is not None and _merchant_contradicts(source, target):
+        return "merchant_mismatch"
     return "negative_decision" if rejected(db, source, target) else None
 
 
-def _block_reason(db, source, target, kind, pool, now, *, merchant_pairs):
-    reason = _pair_block_reason(db, source, target, kind, now)
-    if reason is not None:
-        return reason
-    continuing = source.feed_replacement_id == target.id
-    component = members(db, target.id) | members(db, source.id)
-    component.update((source.id, target.id))
-    ignore_posted = kind == "inferred_pending" and continuing and target.plaid_removed_at is not None
-    peers = [
+class _CandidateEdge(NamedTuple):
+    source: Transaction
+    target: Transaction
+    kind: str
+    source_rank: tuple[int, int, int]
+    target_rank: tuple[int, int, int, int]
+
+
+def _claimed_target_ids(db, account_id):
+    return set(
+        db.scalars(
+            select(BankContinuity.target_transaction_id)
+            .join(Transaction, Transaction.id == BankContinuity.target_transaction_id)
+            .where(Transaction.account_id == account_id, BankContinuity.state == "active")
+        ).all()
+    )
+
+
+def _eligible_edges(db, pool, claimed_targets, now, *, exclude_sources=()):
+    sources = [
         row for row in pool
-        if row.id not in component and row.feed_replacement_id is None and not row.pending_resolved
-        and available_bank_row(row, now) and row.amount_cents == source.amount_cents
-        and not (ignore_posted and row.status != "pending")
+        if row.id not in exclude_sources
+        and row.feed_replacement_id is None
+        and row.status == "pending"
+        and available_bank_row(row, now)
     ]
-    if (any(abs((row.date - source.date).days) <= 7 or abs((row.date - target.date).days) <= 7 for row in peers)
-        and not (kind == "inferred_posted" and (source.id, target.id) in merchant_pairs)):
-        return "competing_bank_record"
-    return None
+    targets = [
+        row for row in pool
+        if row.feed_replacement_id is None
+        and row.id not in claimed_targets
+        and available_bank_row(row, now)
+        and (
+            (row.status in ("cleared", "reconciled") and not row.pending_resolved)
+            or (row.status == "pending" and row.plaid_removed_at is None)
+        )
+    ]
+    by_source: dict[int, list[_CandidateEdge]] = {row.id: [] for row in sources}
+    by_target: dict[int, list[_CandidateEdge]] = {row.id: [] for row in targets}
+    for source in sources:
+        for target in targets:
+            if target.id == source.id or source.amount_cents != target.amount_cents:
+                continue
+            kind = "inferred_pending" if target.status == "pending" else "inferred_posted"
+            if _pair_block_reason(db, source, target, kind, now) is not None:
+                continue
+            source_rank = (
+                0 if _merchant_agrees(source, target) else 1,
+                0 if kind == "inferred_posted" else 1,
+                abs((source.date - target.date).days),
+            )
+            target_rank = (0 if not source.pending_resolved else 1, *source_rank)
+            edge = _CandidateEdge(source, target, kind, source_rank, target_rank)
+            by_source[source.id].append(edge)
+            by_target[target.id].append(edge)
+    return by_source, by_target
 
 
-def reconcile(db: Session, account_ids: set[int]) -> int:
+def _unique_best(edges: list[_CandidateEdge], key) -> _CandidateEdge | None:
+    if not edges:
+        return None
+    best = min(key(edge) for edge in edges)
+    winners = [edge for edge in edges if key(edge) == best]
+    return winners[0] if len(winners) == 1 else None
+
+
+def _winning_edge(
+    source_id: int,
+    by_source: dict[int, list[_CandidateEdge]],
+    by_target: dict[int, list[_CandidateEdge]],
+) -> tuple[_CandidateEdge | None, str]:
+    edges = by_source.get(source_id, [])
+    if not edges:
+        return None, ""
+    winner = _unique_best(edges, lambda edge: edge.source_rank)
+    if winner is None or (winner.source.plaid_removed_at is None and len(edges) > 1):
+        return None, "More than one cleared transaction is an equally good replacement."
+    target_edges = by_target[winner.target.id]
+    reverse = _unique_best(target_edges, lambda edge: edge.target_rank)
+    if reverse is None or reverse.source.id != source_id or (winner.source.plaid_removed_at is None and len(target_edges) > 1):
+        return None, "Another pending transaction could also match this cleared transaction."
+    return winner, ""
+
+
+def _tied_sources(by_source, by_target):
+    return {
+        source_id
+        for source_id, edges in by_source.items()
+        if edges and _winning_edge(source_id, by_source, by_target)[0] is None
+    }
+
+
+def _auto_hide_rows(db, account_id, candidate_ids, *, keep_visible_ids):
+    if not candidate_ids:
+        return
+    rows = db.scalars(
+        select(Transaction).where(
+            Transaction.account_id == account_id,
+            Transaction.id.in_(candidate_ids),
+        )
+    ).all()
+    for row in rows:
+        if (
+            row.source == "plaid"
+            and row.status == "pending"
+            and row.feed_replacement_id is None
+            and row.feed_historical_at is None
+            and row.plaid_removed_at is not None
+            and row.pending_replacement_id is None
+            and not row.pending_resolved
+            and row.id not in keep_visible_ids
+        ):
+            row.pending_resolved = True
+
+
+def _neighborhood(db: Session, anchor: Transaction) -> list[Transaction]:
+    pool_by_id = {
+        row.id: row
+        for row in db.scalars(
+            select(Transaction).where(
+                Transaction.account_id == anchor.account_id,
+                Transaction.source == "plaid",
+                Transaction.amount_cents == anchor.amount_cents,
+                Transaction.date >= anchor.date - timedelta(days=8),
+                Transaction.date <= anchor.date + timedelta(days=8),
+            )
+        )
+    }
+    pool_by_id[anchor.id] = anchor
+    return list(pool_by_id.values())
+
+
+def competitors_for_target(db: Session, target: Transaction) -> set[int]:
+    now = datetime.now()
+    _, by_target = _eligible_edges(db, _neighborhood(db, target), _claimed_target_ids(db, target.account_id), now)
+    return {edge.source.id for edge in by_target.get(target.id, ())}
+
+
+def eligible_posted_candidate(db: Session, pending: Transaction) -> tuple[Transaction | None, str]:
+    if pending.feed_replacement_id is not None or pending.status != "pending":
+        return None, ""
+    by_source, by_target = _eligible_edges(db, _neighborhood(db, pending), _claimed_target_ids(db, pending.account_id), datetime.now())
+    posted_by_source = {
+        source_id: [edge for edge in edges if edge.kind == "inferred_posted"]
+        for source_id, edges in by_source.items()
+    }
+    posted_by_target = {
+        target_id: [edge for edge in edges if edge.kind == "inferred_posted"]
+        for target_id, edges in by_target.items()
+    }
+    winner, reason = _winning_edge(pending.id, posted_by_source, posted_by_target)
+    return (winner.target, "") if winner is not None else (None, reason)
+
+
+def reconcile(
+    db: Session,
+    account_ids: set[int],
+    *,
+    auto_hide_ids: set[int] | None = None,
+    exclude_source_ids: set[int] | None = None,
+) -> int:
     from app.services import pending_lifecycle
 
     now, count = datetime.now(), 0
+    hide_candidates = set(auto_hide_ids or ())
+    excluded_sources = set(exclude_source_ids or ())
     for account_id in account_ids:
         if not pending_lifecycle.account_inference_ready(db, account_id):
             record_lifecycle(db, "bank_continuity", "blocked", "inference_not_ready", account_id=account_id)
+            _auto_hide_rows(db, account_id, hide_candidates, keep_visible_ids=set())
             continue
         seeds = list(db.scalars(select(Transaction).where(Transaction.account_id == account_id, Transaction.source == "plaid", Transaction.status == "pending")).all())
         active = _records(db, {row.id for row in seeds})
@@ -380,8 +485,9 @@ def reconcile(db: Session, account_ids: set[int]) -> int:
             seed_rows[record.source_transaction_id] = record.source_transaction
             seed_rows[record.target_transaction_id] = record.target_transaction
         if not seed_rows:
+            _auto_hide_rows(db, account_id, hide_candidates, keep_visible_ids=set())
             continue
-        neighborhoods = {(row.amount_cents, row.date - timedelta(days=14), row.date + timedelta(days=14)) for row in seed_rows.values()}
+        neighborhoods = {(row.amount_cents, row.date - timedelta(days=8), row.date + timedelta(days=8)) for row in seed_rows.values()}
         pool_by_id = dict(seed_rows)
         for batch in batched(neighborhoods, SQL_ID_BATCH_SIZE):
             pool_by_id.update((row.id, row) for row in db.scalars(select(Transaction).where(
@@ -390,40 +496,55 @@ def reconcile(db: Session, account_ids: set[int]) -> int:
             )).all())
         pool = list(pool_by_id.values())
         neighborhood_counts = Counter(row.amount_cents for row in pool)
+        released_ids: set[int] = set()
         for association in active:
             if association.kind in ("inferred_posted", "inferred_pending"):
                 reason = _pair_block_reason(db, association.source_transaction, association.target_transaction, association.kind, now)
                 if reason is not None:
+                    released_ids.add(association.source_transaction_id)
                     withdraw(db, association, reason=reason)
-        active = [association for association in active if association.state == "active"]
-        merchant_pairs = _merchant_pairs(db, pool, active, now)
-        for kind in ("inferred_posted", "inferred_pending"):
-            for association in active:
-                if association.state == "active" and association.kind == kind:
-                    reason = _block_reason(db, association.source_transaction, association.target_transaction, kind, pool, now, merchant_pairs=merchant_pairs)
-                    if reason is not None:
-                        withdraw(db, association, reason=reason)
-            db.flush()
-            for source in pool:
-                if source.feed_replacement_id is not None or source.status != "pending" or not available_bank_row(source, now):
+        db.flush()
+        claimed_targets = _claimed_target_ids(db, account_id)
+        structural_conflict_ids: set[int] = set()
+        by_source, by_target = _eligible_edges(db, pool, claimed_targets, now, exclude_sources=excluded_sources)
+        tied_before = _tied_sources(by_source, by_target)
+        while True:
+            associated = False
+            for source_id in by_source:
+                if source_id in structural_conflict_ids:
                     continue
-                for target in pool:
-                    if target.id == source.id or target.feed_replacement_id is not None or target.pending_resolved or not available_bank_row(target, now):
-                        continue
-                    if (target.status == "pending") != (kind == "inferred_pending"):
-                        continue
-                    reason = _block_reason(db, source, target, kind, pool, now, merchant_pairs=merchant_pairs)
-                    if reason is None:
-                        try:
-                            if associate(db, source, target, kind) is not None:
-                                count += 1
-                                break
-                        except AppError as error:
-                            if not error.code.startswith(("lifecycle_", "match_")):
-                                raise
-                            record_lifecycle(db, "bank_continuity", "blocked", error.code, account_id=account_id, transaction_id=source.id, candidate_id=target.id, association_kind=kind)
-                    elif source.amount_cents == target.amount_cents and abs((source.date - target.date).days) <= 7:
-                        record_lifecycle(db, "bank_continuity", "blocked", reason, account_id=account_id, transaction_id=source.id, candidate_id=target.id, association_kind=kind, amount_equal=True, date_distance=abs((source.date - target.date).days), neighborhood_count=neighborhood_counts[source.amount_cents])
+                winner, _ = _winning_edge(source_id, by_source, by_target)
+                if winner is None:
+                    continue
+                try:
+                    if associate(db, winner.source, winner.target, winner.kind) is not None:
+                        claimed_targets.add(winner.target.id)
+                        count += 1
+                        associated = True
+                        break
+                except AppError as error:
+                    if not error.code.startswith(("lifecycle_", "match_")):
+                        raise
+                    structural_conflict_ids.add(winner.source.id)
+                    record_lifecycle(db, "bank_continuity", "blocked", error.code, account_id=account_id, transaction_id=winner.source.id, candidate_id=winner.target.id, association_kind=winner.kind)
+            if not associated:
+                break
+            by_source, by_target = _eligible_edges(db, pool, claimed_targets, now, exclude_sources=excluded_sources)
+        tied_after = _tied_sources(by_source, by_target) - structural_conflict_ids
+        for source_id in tied_after:
+            edge = by_source[source_id][0]
+            record_lifecycle(
+                db, "bank_continuity", "blocked", "competing_bank_record",
+                account_id=account_id, transaction_id=edge.source.id, candidate_id=edge.target.id,
+                association_kind=edge.kind, amount_equal=True,
+                date_distance=abs((edge.source.date - edge.target.date).days),
+                neighborhood_count=neighborhood_counts[edge.source.amount_cents],
+            )
+        _auto_hide_rows(
+            db, account_id,
+            hide_candidates | released_ids | (tied_before - tied_after),
+            keep_visible_ids=tied_after | structural_conflict_ids,
+        )
     return count
 
 
@@ -480,7 +601,7 @@ def _edge_action(db, record, records, now):
         "provider": "The bank provided this pending-to-posted link.",
         "explicit": "You associated these bank records.",
         "inferred_pending": "The removed and replacement pending records had the same cents, date and bank merchant or name, with no competing record.",
-        "inferred_posted": "Exact cents and unique nearby bank records or complete one-to-one bank merchant groups supported this pending-to-posted association.",
+        "inferred_posted": "Exact cents and uniquely closest eligible bank records supported this pending-to-posted association.",
     }[record.kind]
     return {
         "kind": "bank", "id": record.id,

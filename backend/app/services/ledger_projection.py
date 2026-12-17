@@ -37,7 +37,9 @@ class _BalanceSource(NamedTuple):
     approved: bool
     source: str
     plaid_removed_at: datetime | None
+    pending_resolved: bool
     plaid_excluded_at: datetime | None
+    feed_historical_at: datetime | None
     feed_replacement_id: int | None
     pending_replacement_id: int | None
     transfer_partner_id: int | None
@@ -97,7 +99,7 @@ def _resolve_relationship(transaction, stored, now=None):
         and source_visible(stored.feed_transaction, now=now)
     ):
         parent = stored.feed_transaction
-    if stored and stored.feed_transaction_id == transaction.id and source_visible(transaction, now=now):
+    if stored and stored.feed_transaction_id == transaction.id and (source_visible(transaction, now=now) or hidden_pending(transaction, now=now)):
         relation = stored
     suggestion = (
         stored
@@ -206,7 +208,13 @@ def _in_scope(transaction, relationship, scope, now=None):
     )
     if scope == "excluded":
         return excluded
-    return active or (scope == "all_sources" and excluded)
+    if scope == "hidden_pending":
+        return hidden_pending(transaction, now)
+    if scope == "hidden":
+        return excluded or hidden_pending(transaction, now)
+    if scope == "all_with_hidden":
+        return active or excluded or hidden_pending(transaction, now)
+    return active
 
 
 @overload
@@ -410,6 +418,8 @@ def payee_reference_facts(db: Session, payee_ids: set[int], *, now: datetime | N
             reason = "excluded"
         elif missing_pending(original, context.now):
             reason = "missing_pending"
+        elif hidden_pending(original, context.now):
+            reason = "hidden_pending"
         elif original.plaid_removed_at is not None and original.status == "pending":
             reason = "expired_pending"
         elif original.plaid_removed_at is not None:
@@ -530,6 +540,7 @@ def edit_token(db, transaction, effective, relation, effective_snapshot, anchor,
         "plaid_txn_id",
         "plaid_raw",
         "plaid_removed_at",
+        "pending_resolved",
         "plaid_excluded_at",
         "plaid_excluded_amount_cents",
         "pending_replacement_id",
@@ -642,7 +653,7 @@ def _policy(uses_plaid_workflow, transaction, relationship, snapshot, transfer, 
         if can_match:
             actions.append("find_match")
         if is_missing_pending:
-            actions.append("pending_lifecycle")
+            actions.extend(("pending_lifecycle", "hide_pending"))
     if (uses_plaid_workflow and not historical) or (not uses_plaid_workflow and transaction.source != "starting_balance"):
         actions.append("review")
     excluded = transaction.plaid_excluded_at is not None
@@ -696,14 +707,16 @@ def _policy(uses_plaid_workflow, transaction, relationship, snapshot, transfer, 
             actions = [action for action in actions if action != "move"]
             actions.extend(("unlink_transfer", "go_to_transfer"))
     if uses_plaid_workflow and not account_initialized:
-        actions = ["pending_lifecycle"] if is_missing_pending else []
+        actions = ["pending_lifecycle", "hide_pending"] if is_missing_pending else []
         editable = []
     return actions, editable, disabled_actions
 
 
 def _permissions(db, transaction, relationship, snapshot, transfer, uses_plaid_workflow, *, context=None):
     now = context.now if context is not None else None
-    if not _in_scope(transaction, relationship, "all_sources", now):
+    if hidden_pending(transaction, now):
+        return ["unhide_pending", "pending_lifecycle"], [], {}
+    if not _in_scope(transaction, relationship, "all_with_hidden", now):
         return [], [], {}
     account = context.accounts[transaction.account_id] if context is not None else db.get(Account, transaction.account_id)
     actions, editable, disabled = _policy(
@@ -854,7 +867,7 @@ def _filter_facts(transaction, relationship, payees, rows_by_transaction, uses_p
         "payee_kind": payees[payee_owner.payee_id].kind if payee_owner.payee_id in payees else "ordinary",
         "description": field_owner(transaction, relation, "description").description,
         "memo": field_owner(transaction, relation, "memo", include_bank=include_bank).memo,
-        "missing_pending": missing_pending(transaction, now),
+        "missing_pending": missing_or_hidden_pending(transaction, now),
         "pinned": _pinned(transaction, relationship, uses_plaid_workflow),
     }
 
@@ -886,9 +899,22 @@ def _row(
     actions, editable, disabled_actions = _permissions(
         db, transaction, relationship, snapshot, transfer, uses_plaid_workflow, context=context
     )
+    hide_reasons: list[str] = []
+    if "hide_pending" in actions:
+        if relation is not None and relation.state == "matched":
+            hide_reasons.append("Hiding releases the accepted manual match so the manual entry reappears in the ledger.")
+        if transaction.transfer_partner_id is not None:
+            hide_reasons.append("Hiding unlinks the other account's transfer.")
+        if (
+            transaction.pending_replacement_id is not None
+            and transaction.plaid_removed_at is not None
+            and not within_missing_pending_grace(transaction, now)
+        ):
+            hide_reasons.append("This pending conflict is past the 14-day retention window and will be deleted on the next bank sync.")
     excluded = transaction.plaid_excluded_at is not None
     return {
         **facts,
+        "hide_confirmation_reason": " ".join(hide_reasons) if hide_reasons else None,
         "payee_name": payees[facts["payee_id"]].name if facts["payee_id"] in payees else None,
         "id": transaction.id,
         "account_id": transaction.account_id,
@@ -1460,16 +1486,16 @@ def _filtered_transactions(
     account_ids = scope_account_ids(lookups, filters.account_id, filters.group_name)
     account = lookups.accounts.get(filters.account_id) if filters.account_id is not None else None
     start, end = _range_bounds(filters.range, date.today())
-    all_sources, relationships = _ledger_rows_and_relationships(
+    rows, relationships = _ledger_rows_and_relationships(
         db, account_ids,
-        scope="all_sources", row_type="deferred", now=lookups.now,
+        scope="all_with_hidden", row_type="deferred", now=lookups.now,
     )
     scope_counts = tuple(
-        sum(_in_scope(transaction, relationships[transaction.id], scope, lookups.now) for transaction in all_sources)
-        for scope in ("active", "excluded")
+        sum(_in_scope(transaction, relationships[transaction.id], scope, lookups.now) for transaction in rows)
+        for scope in ("excluded", "hidden_pending")
     )
     all_rows = [
-        transaction for transaction in all_sources
+        transaction for transaction in rows
         if _in_scope(transaction, relationships[transaction.id], filters.scope, lookups.now)
     ]
     account_order = {identifier: index for index, identifier in enumerate(lookups.accounts)}
@@ -1494,7 +1520,7 @@ def _context_facts(db: Session, account_id: int | None, group_name: str | None):
     lookups = projection_lookups(db)
     rows, relationships = _ledger_rows_and_relationships(
         db, scope_account_ids(lookups, account_id, group_name),
-        scope="all_sources", row_type="deferred", now=lookups.now,
+        scope="all_with_hidden", row_type="deferred", now=lookups.now,
     )
     rows_by_transaction = allocations.load(db, {
         field_owner(transaction, relationships[transaction.id].relation, "category").id for transaction in rows
@@ -1565,13 +1591,13 @@ def read_page(
                 {
                     "id": transaction.id, "date": transaction.date, "source": transaction.source,
                     "amount_cents": transaction.amount_cents,
-                    "missing_pending": missing_pending(transaction, lookups.now),
+                    "missing_pending": missing_or_hidden_pending(transaction, lookups.now),
                     "excluded": transaction.plaid_excluded_at is not None,
                 }
                 for transaction in all_rows
             ])
         }
-    active_count, excluded_count = scope_counts
+    excluded_count, hidden_pending_count = scope_counts
     pinned: list[Transaction] = []
     history: list[Transaction] = []
     for item in filtered:
@@ -1606,8 +1632,8 @@ def read_page(
     return {
         "rows": shown,
         "all_count": len(all_rows),
-        "active_count": active_count,
         "excluded_count": excluded_count,
+        "hidden_pending_count": hidden_pending_count,
         "filtered_count": len(filtered),
         "has_more": has_more,
         "next_before_date": oldest.date if oldest else None,
@@ -1659,15 +1685,40 @@ def within_missing_pending_grace(
     )
 
 
+def hidden_pending(txn: Transaction | _BalanceSource, now: datetime | None = None) -> bool:
+    return (
+        txn.source == "plaid"
+        and txn.status == "pending"
+        and txn.feed_replacement_id is None
+        and txn.feed_historical_at is None
+        and txn.pending_resolved
+        and (
+            within_missing_pending_grace(txn, now)
+            or (txn.pending_replacement_id is not None and txn.plaid_removed_at is None)
+        )
+    )
+
+
 def missing_pending(txn: Transaction | _BalanceSource, now: datetime | None = None) -> bool:
     return (
         txn.status == "pending"
-        and txn.pending_replacement_id is not None
-    ) or within_missing_pending_grace(txn, now)
+        and not txn.pending_resolved
+        and (
+            txn.pending_replacement_id is not None
+            or within_missing_pending_grace(txn, now)
+        )
+    )
+
+
+def missing_or_hidden_pending(txn: Transaction | _BalanceSource, now: datetime | None = None) -> bool:
+    return missing_pending(txn, now) or hidden_pending(txn, now)
 
 
 def plaid_visible(txn: Transaction | _BalanceSource, now: datetime | None = None) -> bool:
-    return txn.plaid_removed_at is None or missing_pending(txn, now)
+    return (
+        txn.plaid_removed_at is None
+        and not (txn.status == "pending" and txn.pending_resolved)
+    ) or missing_pending(txn, now)
 
 
 def uses_plaid_workflow(session: Session, account_id: int) -> bool:
