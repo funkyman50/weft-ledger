@@ -119,7 +119,7 @@ export function usePlaidStatus() {
   return useQuery({
     queryKey: ['plaid-status'],
     queryFn: () => apiClient.get<PlaidStatus>('/api/plaid/status'),
-    refetchInterval: (query) => query.state.data?.initial_import_account_ids?.length ? 5_000 : 60_000,
+    refetchInterval: (query) => query.state.data?.sync_expected ? 5_000 : 60_000,
   })
 }
 

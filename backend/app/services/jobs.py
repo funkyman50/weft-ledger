@@ -15,6 +15,8 @@ from app.services import account_conversion, backup_state, commands, scheduled_t
 from app.services.plaid_client import PlaidClient
 from app.services.plaid_sync import run_sync, sync_state, status as sync_status
 
+REFRESH_FOLLOWUP_MINUTES = (2, 6)
+
 
 class PlaidSyncJobs:
     def __init__(self, session_factory, settings: Settings):
@@ -83,7 +85,7 @@ class PlaidSyncJobs:
         with self._lock:
             if self._stopping:
                 return
-            for minutes in (2, 6):
+            for minutes in REFRESH_FOLLOWUP_MINUTES:
                 self.scheduler.add_job(
                     self.run,
                     "date",
@@ -91,6 +93,17 @@ class PlaidSyncJobs:
                     id=f"plaid_refresh_followup_{minutes}",
                     replace_existing=True,
                 )
+
+    def sync_expected(self) -> bool:
+        with self._lock:
+            if self._stopping:
+                return False
+            if self._active or self._pending:
+                return True
+            return any(
+                self.scheduler.get_job(f"plaid_refresh_followup_{minutes}") is not None
+                for minutes in REFRESH_FOLLOWUP_MINUTES
+            )
 
     def initial_import_account_ids(self, db) -> list[int]:
         if backup_state.bank_sync_paused(self.settings.db_path):
@@ -115,49 +128,55 @@ class PlaidSyncJobs:
         self.run(sync_banks=not self.settings.plaid_read_only)
 
     def run(self, item_ids: set[int] | None = None, *, db=None, client=None, sync_banks: bool = True) -> dict:
-        with operation("job.sync", job_run_id=str(uuid4())) as outcome:
-            run_id = object()
-            session = db if db is not None else self.session_factory()
-            with self._lock:
-                self._active[run_id] = item_ids
-            try:
-                with self._runner_lock:
+        run_id = object()
+        with self._lock:
+            self._active[run_id] = item_ids
+        try:
+            with operation("job.sync", job_run_id=str(uuid4())) as outcome:
+                session = db if db is not None else self.session_factory()
+                try:
+                    with self._runner_lock:
+                        with self._lock:
+                            if self._stopping:
+                                return {
+                                    "last_sync": None,
+                                    "added": 0,
+                                    "matched": 0,
+                                    "suggested": 0,
+                                    "queued": 0,
+                                    "errors": [],
+                                    "initial_import_account_ids": [],
+                                    "sync_expected": False,
+                                }
+                        entered, entry_issues = self._enter_due()
+                        try:
+                            if sync_banks and not backup_state.bank_sync_paused(self.settings.db_path):
+                                run_sync(
+                                    session,
+                                    settings=self.settings,
+                                    client=client,
+                                    item_ids=item_ids,
+                                    on_complete=lambda incomplete: self._completed(incomplete, item_ids),
+                                )
+                        finally:
+                            session.rollback()
+                            self._publish_entry(entered, entry_issues)
+                        session.expire_all()
+                        result = sync_status(session)
+                        result["bank_sync_paused"] = backup_state.bank_sync_paused(self.settings.db_path)
+                finally:
                     with self._lock:
-                        if self._stopping:
-                            return {
-                                "last_sync": None,
-                                "added": 0,
-                                "matched": 0,
-                                "suggested": 0,
-                                "queued": 0,
-                                "errors": [],
-                                "initial_import_account_ids": [],
-                            }
-                    entered, entry_issues = self._enter_due()
-                    try:
-                        if sync_banks and not backup_state.bank_sync_paused(self.settings.db_path):
-                            run_sync(
-                                session,
-                                settings=self.settings,
-                                client=client,
-                                item_ids=item_ids,
-                                on_complete=lambda incomplete: self._completed(incomplete, item_ids),
-                            )
-                    finally:
-                        session.rollback()
-                        self._publish_entry(entered, entry_issues)
-                    session.expire_all()
-                    result = sync_status(session)
-                    result["bank_sync_paused"] = backup_state.bank_sync_paused(self.settings.db_path)
-            finally:
-                with self._lock:
-                    self._active.pop(run_id, None)
-                if db is None:
-                    session.close()
-            if db is not None:
-                result["initial_import_account_ids"] = self.initial_import_account_ids(db)
-            outcome.update(added=result["added"], matched=result["matched"], suggested=result["suggested"], queued=result["queued"], error_count=len(result["errors"]), state="partial" if result["errors"] else "complete")
-            return result
+                        self._active.pop(run_id, None)
+                    if db is None:
+                        session.close()
+                if db is not None:
+                    result["initial_import_account_ids"] = self.initial_import_account_ids(db)
+                    result["sync_expected"] = self.sync_expected()
+                outcome.update(added=result["added"], matched=result["matched"], suggested=result["suggested"], queued=result["queued"], error_count=len(result["errors"]), state="partial" if result["errors"] else "complete")
+                return result
+        finally:
+            with self._lock:
+                self._active.pop(run_id, None)
 
     def _enter_due(self):
         session = self.session_factory()

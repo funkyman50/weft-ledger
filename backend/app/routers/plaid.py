@@ -87,10 +87,13 @@ def sync_now(request: Request, db: Session = Depends(get_command_db)) -> PlaidSt
 
 @router.get("/status", response_model=PlaidStatus)
 def status(request: Request, db: Session = Depends(get_db)):
+    # Read before sync_status(db) so a completing sync cannot commit after the DB read yet report sync_expected=False.
+    sync_expected = request.app.state.plaid_sync_jobs.sync_expected()
     return {
         **sync_status(db),
         "bank_sync_paused": backup_state.bank_sync_paused(request.app.state.settings.db_path),
         "initial_import_account_ids": request.app.state.plaid_sync_jobs.initial_import_account_ids(db),
+        "sync_expected": sync_expected,
     }
 
 

@@ -1187,6 +1187,7 @@ class PlaidStatus(BaseModel):
     queued: int = 0
     errors: list["PlaidSyncIssue"] = Field(default_factory=list)
     initial_import_account_ids: list[int] = Field(default_factory=list)
+    sync_expected: bool = False
     connections: list["PlaidConnectionFreshness"] = Field(default_factory=list)
 
 

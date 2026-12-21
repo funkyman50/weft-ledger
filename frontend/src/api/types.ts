@@ -474,6 +474,7 @@ export interface PlaidStatus {
   schedule_revision: number
   last_sync: string | null
   initial_import_account_ids: number[]
+  sync_expected: boolean
   added: number
   matched: number
   suggested: number
