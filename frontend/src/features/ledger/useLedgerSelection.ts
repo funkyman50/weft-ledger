@@ -120,11 +120,11 @@ export function useLedgerSelection({
     applyManual(next)
   }, [applyManual, phase, writeAnchor])
 
-  const extend = useCallback((id: number, orderedIds: number[]) => {
+  const extend = useCallback((id: number, orderedIds: number[], gesture: 'range' | 'add-range') => {
     if (phase !== 'idle') return
     const currentAnchor = anchorRef.current
-    const next = selectRowIds(idsRef.current, orderedIds, id, currentAnchor, 'range')
-    writeAnchor(currentAnchor ?? id)
+    const next = selectRowIds(idsRef.current, orderedIds, id, currentAnchor, gesture)
+    writeAnchor(currentAnchor !== null && orderedIds.includes(currentAnchor) ? currentAnchor : id)
     applyManual(next)
   }, [applyManual, phase, writeAnchor])
 

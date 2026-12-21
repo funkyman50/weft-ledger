@@ -1,8 +1,9 @@
 type Modifiers = { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean }
-export type SelectionGesture = 'one' | 'toggle' | 'range'
+export type SelectionGesture = 'one' | 'toggle' | 'range' | 'add-range'
 
 export function selectionGesture(event: Modifiers): SelectionGesture {
-  return event.metaKey || event.ctrlKey ? 'toggle' : event.shiftKey ? 'range' : 'one'
+  const additive = event.metaKey || event.ctrlKey
+  return additive && event.shiftKey ? 'add-range' : additive ? 'toggle' : event.shiftKey ? 'range' : 'one'
 }
 
 export function selectRowIds<T>(selected: ReadonlySet<T>, ordered: readonly T[], id: T, anchor: T | null, gesture: SelectionGesture): Set<T> {
@@ -16,7 +17,8 @@ export function selectRowIds<T>(selected: ReadonlySet<T>, ordered: readonly T[],
   const index = ordered.indexOf(id)
   const anchorIndex = anchor === null ? -1 : ordered.indexOf(anchor)
   const start = anchorIndex < 0 ? index : anchorIndex
-  return new Set(ordered.slice(Math.min(start, index), Math.max(start, index) + 1))
+  const range = ordered.slice(Math.min(start, index), Math.max(start, index) + 1)
+  return gesture === 'add-range' ? new Set([...selected, ...range]) : new Set(range)
 }
 
 export function rowKeyAction(event: Modifiers & { key: string; altKey: boolean }): 'menu' | 'previous' | 'next' | 'edit' | null {

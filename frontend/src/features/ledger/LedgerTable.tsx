@@ -1212,11 +1212,11 @@ export function LedgerRegisterTable({
       })
       return
     }
-    if (gesture === 'range' && !interactive) {
+    if ((gesture === 'range' || gesture === 'add-range') && !interactive) {
       event.preventDefault()
       if (bulk.phase !== 'idle') return
       applySelection(() => {
-        if (ledgerOrderRef.current.includes(transaction.id)) selectionRef.current.extend(transaction.id, ledgerOrderRef.current)
+        if (ledgerOrderRef.current.includes(transaction.id)) selectionRef.current.extend(transaction.id, ledgerOrderRef.current, gesture)
         else onError('That transaction is no longer visible.')
       })
       return

@@ -85,7 +85,7 @@ The register must preserve these layout, filtering and selection requirements:
 - The warning element never filters. With one warning it has no menu: a Bank difference gives the bank-reported balance, Weft Cleared and provider update time in its tooltip, and on a loan account it is a button that opens [Resolve difference](schedules-loans-and-transfers.md#resolve-difference). With more than one warning it is a button with a badge of the total count that opens a menu above the footer listing each warning with the same details. A loan account's entry offers **Resolve difference…**; other warnings have no actions.
 - When Plaid supplies credit availability and limit, show them.
 - Support ROYGBV flags.
-- Support Cmd/Ctrl additive selection, Shift range selection and clearing selection. Other controls must not change selection accidentally.
+- Support Cmd/Ctrl-click to add or remove one row, Shift-click to replace the selection with the range from the anchor row, Cmd/Ctrl+Shift-click to add that range without removing selected rows, and clearing selection. The anchor is the row targeted by the last plain click, Cmd/Ctrl-click, context-menu selection or edit start. With no anchor, a range starts at the clicked row. Other controls must not change selection accidentally.
 - Suppress outer focus outlines on the register scroll region and persisted rows; retain their focus behavior and row-selection shading.
 
 ### Categorical column filters
