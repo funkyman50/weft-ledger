@@ -379,7 +379,12 @@ def jsonable_payload(raw: dict) -> dict:
 
 
 def create_plaid_row(
-    db: Session, raw: dict, account_id: int, resolver: payees.RuleEvaluator
+    db: Session,
+    raw: dict,
+    account_id: int,
+    resolver: payees.RuleEvaluator,
+    *,
+    provider_predecessor: bool,
 ) -> Transaction:
     when, amount, description = transaction_values(raw)
     posted = not raw.get("pending", False)
@@ -393,7 +398,7 @@ def create_plaid_row(
         source="plaid",
         plaid_txn_id=raw["transaction_id"],
         plaid_raw=jsonable_payload(raw),
-        pending_resolved=posted and bool(raw.get("pending_transaction_id")),
+        pending_resolved=posted and provider_predecessor,
     )
     txn.payee_id, category_id = payees.import_assignment(db, raw, txn, resolver)
     db.add(txn)
@@ -411,6 +416,8 @@ def _update(
     clearance_source,
     removed_manual_clearances,
     previous_amount=None,
+    *,
+    provider_predecessor: bool,
 ):
     when, amount, description = transaction_values(raw)
     from app.services import bank_continuity
@@ -424,7 +431,7 @@ def _update(
             txn.pending_resolved
             or txn.status == "pending"
             or clearance_source.status == "pending"
-            or bool(raw.get("pending_transaction_id"))
+            or provider_predecessor
         )
     )
     manually_cleared = (
@@ -455,9 +462,25 @@ def _update(
     return manually_cleared and amount != manual_clearance_amount
 
 
-def reconnect_plaid_row(db: Session, txn: Transaction, raw: dict, *, replacement: Transaction | None = None) -> bool:
+def reconnect_plaid_row(
+    db: Session,
+    txn: Transaction,
+    raw: dict,
+    *,
+    replacement: Transaction | None = None,
+    provider_predecessor: bool,
+) -> bool:
     previous_amount = matching.promote_returning_identity(db, txn, replacement)
-    amount_changed = _update(db, txn, raw, not raw.get("pending", False), replacement or txn, {}, previous_amount)
+    amount_changed = _update(
+        db,
+        txn,
+        raw,
+        not raw.get("pending", False),
+        replacement or txn,
+        {},
+        previous_amount,
+        provider_predecessor=provider_predecessor,
+    )
     txn.feed_historical_at = None
     txn.provider_lifecycle_detached_at = None
     return amount_changed
@@ -466,28 +489,56 @@ def reconnect_plaid_row(db: Session, txn: Transaction, raw: dict, *, replacement
 def _apply(db, raw, account_id, removed_manual_clearances, resolver):
     from app.services import bank_continuity
 
+    posted = not raw.get("pending", False)
+    when, amount, _description = transaction_values(raw)
     pending_id = raw.get("pending_transaction_id")
     pending = db.scalar(select(Transaction).where(Transaction.plaid_txn_id == pending_id, Transaction.account_id == account_id)) if pending_id else None
     existing = db.scalar(select(Transaction).where(Transaction.plaid_txn_id == raw["transaction_id"]))
+    contradicted = (
+        pending is not None
+        and (existing is None or pending.id != existing.id)
+        and posted
+        and bank_continuity.provider_claim_contradicted(pending.amount_cents, pending.plaid_raw, amount, raw)
+    )
+    rejected_claim = (
+        not contradicted
+        and pending is not None
+        and existing is not None
+        and pending.id != existing.id
+        and posted
+        and bank_continuity.rejected(db, pending, existing, provider=True)
+    )
+    provider_predecessor = (
+        bool(pending_id)
+        and not contradicted
+        and not rejected_claim
+        and (existing is None or existing.status == "pending" or pending is not None)
+    )
     before = (existing.date, existing.amount_cents, existing.status, existing.plaid_removed_at is not None) if existing else None
     related = False
     if existing:
-        when, amount, _description = transaction_values(raw)
-        if before != (when, amount, "pending" if raw.get("pending", False) else "cleared", False):
+        if before != (when, amount, "pending" if not posted else "cleared", False):
             related = existing.feed_replacement_id is not None or existing.pending_replacement_id is not None or existing.transfer_partner_id is not None or existing.bank_continuity is not None or ledger_projection.active_match_for(db, existing) is not None
     changed = False
     previous_amount = existing.amount_cents if existing is not None else None
     if existing:
         bank_continuity.before_provider_update(db, existing, raw)
         if existing.feed_replacement_id is None and existing.feed_historical_at is not None:
-            changed = reconnect_plaid_row(db, existing, raw)
+            changed = reconnect_plaid_row(db, existing, raw, provider_predecessor=provider_predecessor)
         else:
-            changed = _update(db, existing, raw, not raw.get("pending", False), existing, removed_manual_clearances)
+            changed = _update(db, existing, raw, posted, existing, removed_manual_clearances, provider_predecessor=provider_predecessor)
     else:
-        existing = create_plaid_row(db, raw, account_id, resolver)
+        existing = create_plaid_row(db, raw, account_id, resolver, provider_predecessor=provider_predecessor)
         db.flush()
-    if pending is not None and pending.id != existing.id and not raw.get("pending", False):
-        if pending.provider_lifecycle_detached_at is None and pending.feed_historical_at is None and not bank_continuity.rejected(db, pending, existing, provider=True):
+    if contradicted:
+        assert pending is not None
+        record_lifecycle(
+            db, "bank_continuity", "blocked", "provider_claim_contradicted",
+            account_id=account_id, transaction_id=pending.id, candidate_id=existing.id,
+            association_kind="provider", amount_equal=False,
+        )
+    elif pending is not None and pending.id != existing.id and posted:
+        if pending.provider_lifecycle_detached_at is None and pending.feed_historical_at is None and not rejected_claim:
             same_pair = pending.feed_replacement_id == existing.id
             changed = changed or ((not same_pair or previous_amount != existing.amount_cents) and pending.amount_cents != existing.amount_cents)
             try:

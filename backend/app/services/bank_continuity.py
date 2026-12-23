@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 from collections import Counter
 from datetime import datetime, timedelta
 from itertools import batched
@@ -92,6 +93,8 @@ def withdraw(db, association, *, reason, reject=False, source_ids=None):
             restoration_conflict = True
     if not reject:
         target.approved = False
+    if reject and association.kind in ("provider", "explicit") and target.status in ("cleared", "reconciled"):
+        target.pending_resolved = False
     association.state = "rejected" if reject else "inactive"
     _refresh(db, source, target)
     if restoration_conflict:
@@ -245,6 +248,55 @@ def available_bank_row(row, now, *, retained=False):
             and row.pending_replacement_id is None
             and ((row.status == "pending" and (row.plaid_removed_at is None or ledger_projection.within_missing_pending_grace(row, now) or retained))
                  or (row.status in ("cleared", "reconciled") and row.plaid_removed_at is None)))
+
+
+_PROVIDER_TEXT_STOPWORDS = frozenset({"com", "www", "net", "inc", "llc"})
+_PROVIDER_WORD_RE = re.compile(r"[a-z]{3,}")
+
+
+def _provider_words(raw: dict | None) -> set[str]:
+    if not isinstance(raw, dict):
+        return set()
+    text = " ".join(
+        value
+        for field in ("merchant_name", "name", "original_description")
+        if isinstance((value := raw.get(field)), str)
+    ).casefold().replace("'", "").replace("\u2019", "")
+    return {
+        word
+        for word in _PROVIDER_WORD_RE.findall(text)
+        if word not in _PROVIDER_TEXT_STOPWORDS
+    }
+
+
+def _words_overlap(left: set[str], right: set[str]) -> bool:
+    if left & right:
+        return True
+    return any(
+        min(len(a), len(b)) >= 5 and (a.startswith(b) or b.startswith(a))
+        for a in left
+        for b in right
+    )
+
+
+def provider_claim_contradicted(
+    pending_amount_cents: int,
+    pending_raw: dict | None,
+    posted_amount_cents: int,
+    posted_raw: dict | None,
+) -> bool:
+    if pending_amount_cents == posted_amount_cents:
+        return False
+    pending_dict = pending_raw if isinstance(pending_raw, dict) else {}
+    posted_dict = posted_raw if isinstance(posted_raw, dict) else {}
+    for field in ("merchant_entity_id", "merchant_name"):
+        left = str(pending_dict.get(field) or "").strip().casefold()
+        right = str(posted_dict.get(field) or "").strip().casefold()
+        if left and right and left == right:
+            return False
+    left_words = _provider_words(pending_dict)
+    right_words = _provider_words(posted_dict)
+    return bool(left_words and right_words and not _words_overlap(left_words, right_words))
 
 
 def _raw_text(row, field):

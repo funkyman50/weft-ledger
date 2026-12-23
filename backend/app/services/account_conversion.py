@@ -27,6 +27,7 @@ from app.schemas import AccountCreate
 from app.services import account_initialization as initialization
 from app.services import (
     accounts,
+    bank_continuity,
     ledger,
     pending_lifecycle,
     ledger_history,
@@ -467,7 +468,13 @@ def _upsert_rows(db: Session, attempt: AccountConversionAttempt, events: list[di
     for row in rows_by_provider_id.values():
         if not row.pending and row.pending_transaction_id and row.removed_at is None:
             replaced = rows_by_provider_id.get(row.pending_transaction_id)
-            if replaced is not None and replaced is not row:
+            if (
+                replaced is not None
+                and replaced is not row
+                and not bank_continuity.provider_claim_contradicted(
+                    replaced.amount_cents, replaced.raw, row.amount_cents, row.raw
+                )
+            ):
                 replaced.removed_at = datetime.now()
     for raw in removed:
         provider_id = raw.get("transaction_id")
@@ -589,11 +596,12 @@ def _returning_identity(
     direct_by_id: dict[str, Transaction],
     history_by_provider_id: dict[str, Transaction],
     replacements: dict[str, Transaction],
+    contradicted_predecessor_ids: set[str],
 ) -> Transaction | None:
     direct = direct_by_id.get(staged.provider_transaction_id)
     if direct is not None:
         return direct if direct.account_id == account_id and (direct.feed_replacement_id is None or staged.provider_transaction_id in replacements) else None
-    if staged.pending or not staged.pending_transaction_id:
+    if staged.pending or not staged.pending_transaction_id or staged.provider_transaction_id in contradicted_predecessor_ids:
         return None
     predecessor = history_by_provider_id.get(staged.pending_transaction_id)
     if (
@@ -616,11 +624,12 @@ def _returning_parent(
 
 
 def _load_review_facts(db: Session, attempt: AccountConversionAttempt) -> dict:
-    staged_rows = db.scalars(
+    all_staged_rows = db.scalars(
         select(AccountConversionRow)
-        .where(AccountConversionRow.attempt_id == attempt.id, AccountConversionRow.removed_at.is_(None))
+        .where(AccountConversionRow.attempt_id == attempt.id)
         .order_by(AccountConversionRow.date, AccountConversionRow.id)
     ).all()
+    staged_rows = [row for row in all_staged_rows if row.removed_at is None]
     direct_by_id: dict[str, Transaction] = {
         row.plaid_txn_id: row
         for row in db.scalars(
@@ -663,9 +672,31 @@ def _load_review_facts(db: Session, attempt: AccountConversionAttempt) -> dict:
         and row.plaid_txn_id not in superseded_id_set
     ]
     history_by_provider_id = {row.plaid_txn_id: row for row in stored if row.plaid_txn_id is not None}
+    staged_by_provider_id = {row.provider_transaction_id: row for row in all_staged_rows}
+    contradicted_predecessor_ids = {
+        bank.provider_transaction_id
+        for bank in feed
+        if not bank.pending
+        and bank.pending_transaction_id
+        and (
+            (
+                (staged_pred := staged_by_provider_id.get(bank.pending_transaction_id)) is not None
+                and staged_pred is not bank
+                and bank_continuity.provider_claim_contradicted(
+                    staged_pred.amount_cents, staged_pred.raw, bank.amount_cents, bank.raw
+                )
+            )
+            or (
+                (hist_pred := history_by_provider_id.get(bank.pending_transaction_id)) is not None
+                and bank_continuity.provider_claim_contradicted(
+                    hist_pred.amount_cents, hist_pred.plaid_raw, bank.amount_cents, bank.raw
+                )
+            )
+        )
+    }
     identities = {
         bank.provider_transaction_id: _returning_identity(
-            bank, attempt.account_id, direct_by_id, history_by_provider_id, replacements
+            bank, attempt.account_id, direct_by_id, history_by_provider_id, replacements, contradicted_predecessor_ids
         )
         for bank in feed
     }
@@ -692,6 +723,7 @@ def _load_review_facts(db: Session, attempt: AccountConversionAttempt) -> dict:
         "history": history,
         "superseded_skipped_ids": superseded_skipped_ids,
         "identities": identities,
+        "contradicted_predecessor_ids": contradicted_predecessor_ids,
         "returning_parents": returning_parents,
         "returning_replacements": replacements,
         "replacement_chains": replacement_chains,
@@ -960,6 +992,7 @@ def _token(db: Session, attempt: AccountConversionAttempt, state: dict) -> str:
             "review_all_new": attempt.review_all_new,
         },
         "decisions": attempt.decisions,
+        "contradicted_predecessor_ids": sorted(state["contradicted_predecessor_ids"]),
         "superseded_skipped_ids": state["superseded_skipped_ids"],
         "superseded_skipped_count": len(state["superseded_skipped_ids"]),
         "replacement_chains": state["replacement_chains"],
@@ -1585,11 +1618,27 @@ def commit(
         ))
         for staged in returning_order:
             existing = state["identities"].get(staged.provider_transaction_id)
+            provider_predecessor = (
+                bool(staged.pending_transaction_id)
+                and staged.provider_transaction_id not in state["contradicted_predecessor_ids"]
+            )
             if existing is not None:
-                reconnect_plaid_row(db, existing, staged.raw, replacement=state["returning_replacements"].get(staged.provider_transaction_id))
+                reconnect_plaid_row(
+                    db,
+                    existing,
+                    staged.raw,
+                    replacement=state["returning_replacements"].get(staged.provider_transaction_id),
+                    provider_predecessor=provider_predecessor,
+                )
                 live = existing
             else:
-                live = create_plaid_row(db, staged.raw, account.id, resolver)
+                live = create_plaid_row(
+                    db,
+                    staged.raw,
+                    account.id,
+                    resolver,
+                    provider_predecessor=provider_predecessor,
+                )
             outcome = review_rows[staged.provider_transaction_id]
             if attempt.review_all_new and outcome["review_bucket"] == "new" and outcome["review_status"] == "new":
                 live.approved = True
