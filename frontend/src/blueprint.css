@@ -1396,15 +1396,16 @@ button.bp-rule-selector { cursor: pointer; }
 .bp-condition-row.is-result > .bp-filter-select-trigger { grid-column: span 2; }
 .bp-condition-static { padding: 0 6px; color: var(--bp-muted); font-size: var(--bp-text-sm); }
 .bp-condition-row.is-any-amount { grid-template-columns: 34px 112px minmax(128px, 1fr) var(--bp-action-sm); }
+.bp-condition-row.is-zero-amount { grid-template-columns: 34px minmax(0, 1fr) var(--bp-action-sm); }
 .bp-condition-amount { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr); align-items: center; gap: 4px; }
 .bp-condition-amount.is-range { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
 .bp-condition-currency { position: relative; min-width: 0; }
 .bp-condition-currency > span { position: absolute; left: 8px; top: 50%; transform: translateY(-50%); pointer-events: none; }
 .bp-condition-currency .bp-control { width: 100%; padding-left: 19px; }
 @container (max-width: 420px) {
-  .bp-condition-row.is-amount:not(.is-any-amount) { grid-template-columns: 34px 112px minmax(128px, 1fr) var(--bp-action-sm); }
-  .bp-condition-row.is-amount:not(.is-any-amount) .bp-condition-amount { grid-column: 2 / 4; grid-row: 2; }
-  .bp-condition-row.is-amount:not(.is-any-amount) > .bp-button { grid-column: 4; grid-row: 1; }
+  .bp-condition-row.is-amount:not(.is-any-amount, .is-zero-amount) { grid-template-columns: 34px 112px minmax(128px, 1fr) var(--bp-action-sm); }
+  .bp-condition-row.is-amount:not(.is-any-amount, .is-zero-amount) .bp-condition-amount { grid-column: 2 / 4; grid-row: 2; }
+  .bp-condition-row.is-amount:not(.is-any-amount, .is-zero-amount) > .bp-button { grid-column: 4; grid-row: 1; }
 }
 .bp-condition-indent { justify-self: start; margin: 0 0 0 38px; }
 .bp-condition-divider { height: 0; margin: 4px 0 2px 38px; border-top: 1px dashed var(--bp-line); }

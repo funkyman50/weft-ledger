@@ -2,20 +2,8 @@ import { ArrowDown, ArrowUp, ArrowUpRight, Info, Pencil } from 'lucide-react'
 import type { Account, CategoryTree, Payee, PayeeRule, PayeeRuleDraft } from '../../api/types'
 import { Button } from '../../components/Button'
 import { HelpTooltip } from '../../components/HelpTooltip'
-import { money } from '../../lib/money'
 
-import { AMOUNT_OPERATORS, TEXT_OPERATORS, categoryResult } from './payeeRule'
-
-function amountText(amount: NonNullable<PayeeRuleDraft['amount']>) {
-  const value = (cents: number | null) => (cents === null ? '…' : money(cents))
-  const range =
-    amount.operator === 'any'
-      ? ''
-      : amount.operator === 'between'
-        ? `${value(amount.value_cents)} and ${value(amount.upper_cents)}`
-        : value(amount.value_cents)
-  return { range, direction: amount.direction, comparison: AMOUNT_OPERATORS.find((item) => item.value === amount.operator)?.label }
-}
+import { TEXT_OPERATORS, amountText, categoryResult } from './payeeRule'
 
 export function RuleConditions({ rule, accounts }: { rule: PayeeRuleDraft; accounts: Account[] }) {
   const amount = rule.amount ? amountText(rule.amount) : null
@@ -40,7 +28,7 @@ export function RuleConditions({ rule, accounts }: { rule: PayeeRuleDraft; accou
       ))}
       {amount && (
         <span className="bp-rule-condition">
-          <i>{amount.direction} {amount.comparison}</i>
+          <i>{amount.label}</i>
           {amount.range}
         </span>
       )}

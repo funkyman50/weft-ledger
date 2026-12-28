@@ -11,9 +11,9 @@ import type {
 import { Button } from '../../components/Button'
 import { FilterSelect } from '../../components/FilterSelect'
 import { parseLedgerAmount } from '../ledger/useLedgerEditor'
-import { AMOUNT_OPERATORS, TEXT_OPERATORS, categoryResult } from './payeeRule'
+import { AMOUNT_OPERATORS, TEXT_OPERATORS, categoryResult, impossibleDirectionalZero } from './payeeRule'
 
-type Field = 'description' | 'merchant' | 'account' | 'inflow' | 'outflow'
+type Field = 'description' | 'merchant' | 'account' | 'inflow' | 'outflow' | 'zero'
 type Row = { kind: 'account' } | { kind: 'text'; index: number } | { kind: 'amount' }
 
 const FIELDS: { value: Field; label: string }[] = [
@@ -22,7 +22,12 @@ const FIELDS: { value: Field; label: string }[] = [
   { value: 'account', label: 'Account' },
   { value: 'inflow', label: 'Inflow' },
   { value: 'outflow', label: 'Outflow' },
+  { value: 'zero', label: 'Amount is $0.00' },
 ]
+
+function isAmountField(field: Field): field is PayeeAmountCondition['direction'] {
+  return field === 'inflow' || field === 'outflow' || field === 'zero'
+}
 
 function rowField(draft: PayeeRuleDraft, row: Row): Field {
   if (row.kind === 'text') return draft.text_conditions[row.index].field
@@ -38,7 +43,11 @@ function withoutRow(draft: PayeeRuleDraft, row: Row): PayeeRuleDraft {
 
 function changeField(draft: PayeeRuleDraft, row: Row, field: Field, accounts: Account[]): PayeeRuleDraft {
   if (field === rowField(draft, row)) return draft
-  if (row.kind === 'amount' && (field === 'inflow' || field === 'outflow'))
+  if (
+    row.kind === 'amount' &&
+    draft.amount!.direction !== 'zero' &&
+    (field === 'inflow' || field === 'outflow')
+  )
     return { ...draft, amount: { ...draft.amount!, direction: field } }
   if (row.kind === 'text' && (field === 'description' || field === 'merchant'))
     return {
@@ -47,6 +56,8 @@ function changeField(draft: PayeeRuleDraft, row: Row, field: Field, accounts: Ac
     }
   const base = withoutRow(draft, row)
   if (field === 'account') return { ...base, account_id: accounts[0]?.id ?? null }
+  if (field === 'zero')
+    return { ...base, amount: { operator: 'eq', direction: 'zero', value_cents: 0, upper_cents: null } }
   if (field === 'inflow' || field === 'outflow')
     return { ...base, amount: { operator: 'eq', direction: field, value_cents: null, upper_cents: null } }
   return { ...base, text_conditions: [...base.text_conditions, { field, operator: 'contains', value: '' }] }
@@ -178,11 +189,13 @@ export function PayeeRuleEditor({
       {rows.map((row, position) => {
         const field = rowField(draft, row)
         const number = position + 1
+        const isZeroAmount = row.kind === 'amount' && draft.amount?.direction === 'zero'
         return (
-          <div key={row.kind === 'text' ? `text-${row.index}` : row.kind} className={`bp-condition-row${row.kind === 'amount' ? ' is-amount' : ''}${row.kind === 'amount' && draft.amount?.operator === 'any' ? ' is-any-amount' : ''}`}>
+          <div key={row.kind === 'text' ? `text-${row.index}` : row.kind} className={`bp-condition-row${row.kind === 'amount' ? ' is-amount' : ''}${row.kind === 'amount' && draft.amount?.operator === 'any' ? ' is-any-amount' : ''}${isZeroAmount ? ' is-zero-amount' : ''}`}>
             <span className="bp-condition-join">{position === 0 ? 'If' : 'And'}</span>
             <FilterSelect
               autoFocus={false}
+              popupWidth={160}
               ariaLabel={`Condition ${number} field`}
               disabled={disabled}
               value={field}
@@ -191,7 +204,7 @@ export function PayeeRuleEditor({
                 disabled:
                   option.value !== field &&
                   ((option.value === 'account' && (draft.account_id !== null || !accounts.length)) ||
-                    ((option.value === 'inflow' || option.value === 'outflow') && row.kind !== 'amount' && draft.amount !== null)),
+                    (isAmountField(option.value) && row.kind !== 'amount' && draft.amount !== null)),
               }))}
               onChange={(value) => onChange(changeField(draft, row, value as Field, accounts))}
             />
@@ -243,7 +256,7 @@ export function PayeeRuleEditor({
                 />
               </>
             )}
-            {row.kind === 'amount' && draft.amount && (
+            {row.kind === 'amount' && draft.amount && draft.amount.direction !== 'zero' && (
               <AmountCells value={draft.amount} disabled={disabled} onChange={(amount) => onChange({ ...draft, amount })} />
             )}
             <Button
@@ -259,6 +272,9 @@ export function PayeeRuleEditor({
           </div>
         )
       })}
+      {draft.amount && impossibleDirectionalZero(draft.amount) && (
+        <p className="bp-field-hint bp-condition-indent">Inflow and Outflow match nonzero amounts only. Choose Amount is $0.00 for zero-dollar transactions.</p>
+      )}
       <div className="bp-condition-indent">
         <Button
           size="sm"

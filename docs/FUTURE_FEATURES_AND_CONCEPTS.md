@@ -99,7 +99,7 @@ A second bank-data provider remains an exploration. Verify developer access, ong
 
 ### Payee amount-rule refinements
 
-The Inflow/Outflow editor is implemented. Two source-traced refinements remain unapproved: Find searches raw amount-rule data rather than every displayed comparison phrase in [usePayeeManager.ts](../frontend/src/features/payees/usePayeeManager.ts), and directional exactly/at-most/less-than-zero conditions can save but never match under [the strict sign gates](../backend/app/services/payees.py). Decide whether to search displayed wording and reject impossible conditions before implementation. Do not rewrite saved rules automatically.
+The Inflow/Outflow and zero-amount editor is implemented. One source-traced refinement remains unapproved: Find searches raw amount-rule data rather than every displayed Inflow/Outflow comparison phrase in [usePayeeManager.ts](../frontend/src/features/payees/usePayeeManager.ts). Decide whether to search displayed wording before implementation. Do not rewrite saved rules automatically.
 
 ### Directional transfer memory query
 

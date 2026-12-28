@@ -1,4 +1,5 @@
-import type { CategoryTree, PayeeRuleDraft } from '../../api/types'
+import type { CategoryTree, PayeeAmountCondition, PayeeRuleDraft } from '../../api/types'
+import { money } from '../../lib/money'
 
 export const TEXT_OPERATORS = [
   { value: 'is', label: 'is' },
@@ -17,6 +18,25 @@ export const AMOUNT_OPERATORS = [
   { value: 'lte', label: 'is at most' },
   { value: 'between', label: 'is between' },
 ]
+
+export function amountText(amount: PayeeAmountCondition) {
+  if (amount.direction === 'zero') return { label: 'amount is', range: money(0) }
+  const value = (cents: number | null) => (cents === null ? '…' : money(cents))
+  const range =
+    amount.operator === 'any'
+      ? ''
+      : amount.operator === 'between'
+        ? `${value(amount.value_cents)} and ${value(amount.upper_cents)}`
+        : value(amount.value_cents)
+  const comparison = AMOUNT_OPERATORS.find((item) => item.value === amount.operator)?.label
+  return { label: `${amount.direction} ${comparison}`, range }
+}
+
+export function impossibleDirectionalZero(amount: PayeeAmountCondition): boolean {
+  if (amount.direction === 'zero' || amount.operator === 'any') return false
+  if (amount.operator === 'between') return amount.value_cents === 0 && amount.upper_cents === 0
+  return (amount.operator === 'eq' || amount.operator === 'lt' || amount.operator === 'lte') && amount.value_cents === 0
+}
 
 export function categoryResult(categories: CategoryTree[], id: number | null) {
   const parent = categories.find((item) => item.children.some((child) => child.id === id))
@@ -48,6 +68,7 @@ export function ruleReady(rule: PayeeRuleDraft | null) {
         !Number.isSafeInteger(amount.upper_cents))
     )
       return false
+    if (impossibleDirectionalZero(amount)) return false
   }
   return true
 }

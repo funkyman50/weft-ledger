@@ -206,12 +206,16 @@ class PayeeTextCondition(BaseModel):
 class PayeeAmountCondition(BaseModel):
     model_config = ConfigDict(extra="forbid")
     operator: Literal["any", "eq", "gt", "gte", "lt", "lte", "between"]
-    direction: Literal["inflow", "outflow"]
+    direction: Literal["inflow", "outflow", "zero"]
     value_cents: Annotated[StrictInt, Field(ge=0, le=9007199254740991)] | None = None
     upper_cents: Annotated[StrictInt, Field(ge=0, le=9007199254740991)] | None = None
 
     @model_validator(mode="after")
     def valid_bounds(self):
+        if self.direction == "zero":
+            if self.operator != "eq" or self.value_cents != 0 or self.upper_cents is not None:
+                raise ValueError("Zero amount must match $0.00 exactly")
+            return self
         if self.operator == "any":
             if self.value_cents is not None or self.upper_cents is not None:
                 raise ValueError("Any amount does not accept a value")

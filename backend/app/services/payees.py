@@ -131,6 +131,15 @@ def normalize_rule(db: Session, draft) -> tuple[dict, str]:
         text_conditions.append(item)
         keys.append((condition.field, condition.operator, normalized))
     amount = draft.amount.model_dump() if draft.amount else None
+    if amount and amount["direction"] != "zero" and (
+        amount["operator"] in ("eq", "lt", "lte") and amount["value_cents"] == 0
+        or amount["operator"] == "between" and amount["upper_cents"] == 0
+    ):
+        raise AppError(
+            "payee_rule_invalid",
+            "Enter an amount greater than $0.00, or choose Amount is $0.00.",
+            422,
+        )
     key = json.dumps(
         [draft.account_id, amount, sorted(set(keys))],
         sort_keys=True,
@@ -191,6 +200,8 @@ class RuleEvaluator:
                 and amount_cents <= 0
                 or amount["direction"] == "outflow"
                 and amount_cents >= 0
+                or amount["direction"] == "zero"
+                and amount_cents != 0
             ):
                 return False
             magnitude, value, upper = (

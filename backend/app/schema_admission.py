@@ -56,9 +56,9 @@ def validate(path: Path) -> None:
                 raise SchemaError("Saved bank connections have conflicting Plaid owners.")
             if connection.execute(
                 "SELECT 1 FROM payee_rules WHERE json_type(amount) = 'object' "
-                "AND COALESCE(json_extract(amount, '$.direction'), '') NOT IN ('inflow', 'outflow') LIMIT 1"
+                "AND COALESCE(json_extract(amount, '$.direction'), '') NOT IN ('inflow', 'outflow', 'zero') LIMIT 1"
             ).fetchone() is not None:
-                raise SchemaError("A saved payee rule has an unsupported amount direction. Amount conditions require Inflow or Outflow.")
+                raise SchemaError("A saved payee rule has an unsupported amount direction. Amount conditions require Inflow, Outflow, or Amount is $0.00.")
     except sqlite3.Error as error:
         if sidecars := recovery_files(path):
             raise SchemaError(

@@ -3,17 +3,24 @@ name: Checks
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - VERSION
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - VERSION
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   checks:
+    if: ${{ !github.event.repository.private || github.event_name == 'pull_request' }}
     strategy:
       fail-fast: false
       matrix:

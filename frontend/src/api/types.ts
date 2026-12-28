@@ -108,7 +108,7 @@ export type PayeeTextOperator = 'is' | 'contains' | 'not_contains' | 'starts_wit
 export interface PayeeTextCondition { field: 'description' | 'merchant'; operator: PayeeTextOperator; value: string }
 export interface PayeeAmountCondition {
   operator: 'any' | 'eq' | 'gt' | 'gte' | 'lt' | 'lte' | 'between'
-  direction: 'inflow' | 'outflow'
+  direction: 'inflow' | 'outflow' | 'zero'
   value_cents: number | null
   upper_cents: number | null
 }

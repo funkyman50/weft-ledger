@@ -28,7 +28,7 @@ import type {
 } from '../../api/types'
 import { canEditField } from '../ledger/rowPermissions'
 import { usePayeeDefaultCategory } from './usePayeeDefaultCategory'
-import { ruleReady } from './payeeRule'
+import { amountText, ruleReady } from './payeeRule'
 import { matchesSearch, searchQuery } from '../../lib/search'
 
 type Cursor = { date: string; id: number; order: number }
@@ -712,7 +712,8 @@ export function usePayeeManager(accounts: Account[], initialPayeeId: number | nu
     const payee = payees.find((item) => item.id === rule.payee_id)
     const parent = categories.find((item) => item.children.some((child) => child.id === rule.category_id))
     const child = parent?.children.find((item) => item.id === rule.category_id)
-    return matchesSearch(`${accounts.find((account) => account.id === rule.account_id)?.name ?? ''} ${payee?.name ?? ''} ${parent?.name ?? ''} ${child?.name ?? ''} ${JSON.stringify(rule.text_conditions)} ${rule.amount ? JSON.stringify(rule.amount) : ''}`, ruleQuery)
+    const amountSearch = rule.amount ? (rule.amount.direction === 'zero' ? `${amountText(rule.amount).label} ${amountText(rule.amount).range}` : JSON.stringify(rule.amount)) : ''
+    return matchesSearch(`${accounts.find((account) => account.id === rule.account_id)?.name ?? ''} ${payee?.name ?? ''} ${parent?.name ?? ''} ${child?.name ?? ''} ${JSON.stringify(rule.text_conditions)} ${amountSearch}`, ruleQuery)
   })
   return {
     mode,
