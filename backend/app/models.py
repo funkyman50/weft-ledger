@@ -122,6 +122,7 @@ class ScheduledTransaction(Base):
     anchor_day: Mapped[int]
     payee_id: Mapped[int] = mapped_column(ForeignKey("payees.id"))
     transfer_account_id: Mapped[int | None] = mapped_column(ForeignKey("accounts.id"), default=None)
+    transfer_payee_id: Mapped[int | None] = mapped_column(ForeignKey("payees.id"), default=None)
     category_id: Mapped[int | None] = mapped_column(ForeignKey("categories.id"), default=None)
     memo: Mapped[str] = mapped_column(default="")
     amount_cents: Mapped[int]

@@ -179,7 +179,7 @@ def csv_export(
 SCHEDULE_COLUMNS = (
     "Schedule ID", "Account", "Frequency", "Next date", "End date", "Anchor day",
     "Payee", "Category", "Subcategory", "Memo", "Amount", "Outflow", "Inflow",
-    "+/- Match", "Transfer account", "Paused", "Pause reason",
+    "+/- Match", "Transfer account", "Transfer payee", "Paused", "Pause reason",
 )
 
 
@@ -203,12 +203,14 @@ def scheduled_csv_export(db: Session, account_ids: list[int]) -> tuple[str, str]
         parent = db.get(Category, category.parent_id) if category and category.parent_id else None
         payee = db.get(Payee, schedule.payee_id)
         destination = all_accounts.get(schedule.transfer_account_id) if schedule.transfer_account_id is not None else None
+        transfer_payee = db.get(Payee, schedule.transfer_payee_id) if schedule.transfer_payee_id is not None else payee
         writer.writerow([
             schedule.id, _text(all_accounts[schedule.account_id].name), schedule.frequency,
             schedule.next_date.isoformat(), schedule.end_date.isoformat() if schedule.end_date else "", schedule.anchor_day,
             _text(payee.name if payee else None), _text(_category(parent.name if parent else category.name if category else None)),
             _text(category.name if parent and category else ""), _text(schedule.memo), *_amount_columns(schedule.amount_cents),
             _amount(schedule.match_tolerance_cents), _text(destination.name if destination else None),
+            _text(transfer_payee.name if destination is not None and transfer_payee else None),
             "Yes" if reasons[schedule.id] else "No", _text(reasons[schedule.id]),
         ])
     return output.getvalue(), f"weft-schedules-{_account_identity(accounts)}.csv"

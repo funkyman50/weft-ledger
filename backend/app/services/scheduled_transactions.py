@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.diagnostics import diagnostics
 from app.errors import AppError
-from app.models import Account, Category, Payee, ScheduledTransaction
+from app.models import Account, Category, Payee, ScheduledTransaction, Transaction
 from app.schemas import ScheduleBatch, ScheduleDefinition, SingleCategorization, TransactionCreate
 from app.services import categories, ledger, ledger_projection, transfers, payee_identity, payees
 from app.services import transaction_matching as matching
@@ -37,6 +37,10 @@ def target(db: Session, schedule: ScheduledTransaction) -> Account | None:
     return payee_identity.target(db, schedule.transfer_account_id)
 
 
+def counterpart_payee_id(schedule: ScheduledTransaction) -> int:
+    return schedule.transfer_payee_id or schedule.payee_id
+
+
 def pause_reason(db: Session, schedule: ScheduledTransaction) -> str | None:
     source = db.get(Account, schedule.account_id)
     destination = target(db, schedule)
@@ -46,6 +50,10 @@ def pause_reason(db: Session, schedule: ScheduledTransaction) -> str | None:
     payee = db.get(Payee, schedule.payee_id)
     if payee is None or payee.kind not in ("ordinary", "myself"):
         return "Paused · choose a Payee"
+    if schedule.transfer_payee_id is not None:
+        transfer_payee = db.get(Payee, schedule.transfer_payee_id)
+        if transfer_payee is None or transfer_payee.kind not in ("ordinary", "myself"):
+            return "Paused · choose a receiving Payee"
     return None
 
 
@@ -54,7 +62,14 @@ def token(db: Session, schedule: ScheduledTransaction) -> str:
     category = db.get(Category, schedule.category_id) if schedule.category_id else None
     parent = db.get(Category, category.parent_id) if category and category.parent_id else None
     payee = db.get(Payee, schedule.payee_id)
-    facts = [image(schedule), [(a.id, a.name, a.closed, ledger_projection.account_requires_initialization(db, a.id)) for a in (source, destination) if a], [(c.id, c.name, c.archived, c.parent_id) for c in (category, parent) if c], (payee.id, payee.name) if payee else None]
+    transfer_payee = db.get(Payee, schedule.transfer_payee_id) if schedule.transfer_payee_id is not None else None
+    facts = [
+        image(schedule),
+        [(a.id, a.name, a.closed, ledger_projection.account_requires_initialization(db, a.id)) for a in (source, destination) if a],
+        [(c.id, c.name, c.archived, c.parent_id) for c in (category, parent) if c],
+        (payee.id, payee.name) if payee else None,
+        (transfer_payee.id, transfer_payee.name) if transfer_payee else None,
+    ]
     return hashlib.sha256(json.dumps(facts, default=str, sort_keys=True).encode()).hexdigest()
 
 
@@ -70,35 +85,64 @@ def projection(db: Session, schedule: ScheduledTransaction) -> dict:
     source = db.get(Account, schedule.account_id)
     assert source is not None
     payee = db.get(Payee, schedule.payee_id)
+    transfer_payee = db.get(Payee, schedule.transfer_payee_id) if schedule.transfer_payee_id is not None else None
     category = db.get(Category, schedule.category_id) if schedule.category_id else None
     reason = pause_reason(db, schedule)
     category_name = categories.category_out(db, category, 0)["name"] if category else None
-    return {**image(schedule), "account_name": source.name, "payee_name": payee.name if payee else None, "category_name": category_name, "pause_reason": reason, "edit_token": token(db, schedule), "mirror": None, "ghost": False, "allowed_actions": ["edit", "delete"] + (["skip"] if reason is None else []) + (["enter_now"] if can_enter(db, schedule) else [])}
+    return {
+        **image(schedule),
+        "account_name": source.name,
+        "payee_name": payee.name if payee else None,
+        "transfer_payee_name": transfer_payee.name if transfer_payee else None,
+        "category_name": category_name,
+        "pause_reason": reason,
+        "edit_token": token(db, schedule),
+        "mirror": None,
+        "ghost": False,
+        "allowed_actions": ["edit", "delete"] + (["skip"] if reason is None else []) + (["enter_now"] if can_enter(db, schedule) else []),
+    }
 
 
 def mirror_projection(db: Session, schedule: ScheduledTransaction, destination: Account) -> dict:
     owner = db.get(Account, schedule.account_id)
-    payee = db.get(Payee, schedule.payee_id)
+    effective_payee_id = counterpart_payee_id(schedule)
+    payee = db.get(Payee, effective_payee_id)
     assert owner is not None and payee is not None
     amount = -schedule.amount_cents
-    return {**image(schedule), "account_id": destination.id, "amount_cents": amount, "match_tolerance_cents": 0,
-            "transfer_account_id": owner.id, "category_id": None, "account_name": destination.name,
-            "payee_name": payee.name, "category_name": None,
-            "pause_reason": None, "edit_token": "", "mirror": {"account_id": owner.id, "account_name": owner.name}, "ghost": False, "allowed_actions": []}
+    return {
+        **image(schedule),
+        "account_id": destination.id,
+        "amount_cents": amount,
+        "match_tolerance_cents": 0,
+        "payee_id": effective_payee_id,
+        "transfer_account_id": owner.id,
+        "transfer_payee_id": None,
+        "category_id": None,
+        "account_name": destination.name,
+        "payee_name": payee.name,
+        "transfer_payee_name": None,
+        "category_name": None,
+        "pause_reason": None,
+        "edit_token": "",
+        "mirror": {"account_id": owner.id, "account_name": owner.name},
+        "ghost": False,
+        "allowed_actions": [],
+    }
 
 
 def _payee_assignment_snapshot(db: Session, payee_id: int) -> dict:
     payee = payees.require_assignable(db, payee_id)
     definitions = db.scalars(select(ScheduledTransaction).where(
-        ScheduledTransaction.payee_id == payee_id,
+        (ScheduledTransaction.payee_id == payee_id) | (ScheduledTransaction.transfer_payee_id == payee_id),
     ).order_by(ScheduledTransaction.next_date.desc(), ScheduledTransaction.id.desc())).all()
     rows = []
     for row in definitions:
-        account = db.get(Account, row.account_id)
+        receiving_only = row.payee_id != payee_id and row.transfer_account_id is not None
+        account = db.get(Account, row.transfer_account_id if receiving_only else row.account_id)
         assert account is not None
         rows.append({
             "id": row.id, "account_name": account.name,
-            "date": row.next_date, "amount_cents": row.amount_cents,
+            "date": row.next_date, "amount_cents": -row.amount_cents if receiving_only else row.amount_cents,
             "frequency": row.frequency, "memo": row.memo,
         })
     identity = payees.out(db, payee, schedule_count=len(rows))
@@ -129,7 +173,10 @@ def assign_payee(db: Session, source_id: int, payload) -> None:
     for identifier in identifiers:
         schedule = db.get(ScheduledTransaction, identifier)
         assert schedule is not None
-        schedule.payee_id = destination
+        if schedule.payee_id == source_id:
+            schedule.payee_id = destination
+        if schedule.transfer_payee_id == source_id:
+            schedule.transfer_payee_id = destination
     db.flush()
 
 
@@ -238,6 +285,10 @@ def _validate(db: Session, payload: ScheduleDefinition, previous: ScheduledTrans
         raise AppError("schedule_tolerance_invalid", "+/- Match requires a nonzero amount.", 422)
     if destination is not None and payload.amount_cents == 0:
         raise AppError("schedule_transfer_invalid", "Transfers require a nonzero amount.", 422)
+    if payload.transfer_payee_id is not None:
+        if destination is None:
+            raise AppError("schedule_transfer_payee_invalid", "Choose a transfer account before setting a receiving Payee.", 422)
+        payees.require_assignable(db, payload.transfer_payee_id)
     if destination:
         ledger_projection.require_account_initialized(db, destination.id, context=context)
         if destination.id == source.id:
@@ -324,7 +375,7 @@ def _enter(db: Session, schedule: ScheduledTransaction, *, approved: bool) -> li
     description = payee.name
     payload = TransactionCreate(account_id=schedule.account_id, date=schedule.next_date, payee_id=schedule.payee_id, transfer_account_id=schedule.transfer_account_id, memo=schedule.memo, amount_cents=schedule.amount_cents, categorization=SingleCategorization(kind="single", category_id=schedule.category_id))
     if destination:
-        rows = list(transfers.enter_scheduled(db, payload, description=description, source_approved=approved))
+        rows = list(transfers.enter_scheduled(db, payload, description=description, source_approved=approved, counterpart_payee_id=counterpart_payee_id(schedule)))
     else:
         rows = [ledger.create_manual_transaction(db, payload, approved=approved, description=description)]
     rows[0].match_tolerance_cents = schedule.match_tolerance_cents
@@ -389,11 +440,33 @@ def recurring_draft(db: Session, identifier: int) -> dict:
     if "make_recurring" not in row["allowed_actions"]:
         raise AppError("schedule_source_unavailable", "This row cannot become a schedule.", 422)
     current = row["date"]
-    anchor = current.day
-    next_date = next_occurrence(current, "monthly", anchor)
+    anchor_day = current.day
+    next_date = next_occurrence(current, "monthly", anchor_day)
     while next_date is not None and next_date <= date.today():
-        next_date = next_occurrence(next_date, "monthly", anchor)
-    return {"account_id": transaction.account_id, "next_date": next_date, "frequency": "monthly", "anchor_day": anchor, "payee_id": row["payee_id"], "transfer_account_id": row["transfer_account_id"], "category_id": row["category_id"], "memo": row["memo"], "amount_cents": row["amount_cents"], "match_tolerance_cents": 0, "end_date": None}
+        next_date = next_occurrence(next_date, "monthly", anchor_day)
+    transfer_payee_id = None
+    if row["transfer_account_id"] is not None:
+        anchor = ledger_projection.resolve_relationship(db, transaction).anchor
+        partner = db.get(Transaction, anchor.transfer_partner_id) if anchor.transfer_partner_id is not None else None
+        visible_partner = ledger_projection.resolve_relationship(db, partner).parent if partner is not None else None
+        if visible_partner is not None:
+            partner_row = ledger_projection.row(db, visible_partner)
+            if partner_row["payee_kind"] in ("ordinary", "myself") and partner_row["payee_id"] != row["payee_id"]:
+                transfer_payee_id = partner_row["payee_id"]
+    return {
+        "account_id": transaction.account_id,
+        "next_date": next_date,
+        "frequency": "monthly",
+        "anchor_day": anchor_day,
+        "payee_id": row["payee_id"],
+        "transfer_account_id": row["transfer_account_id"],
+        "transfer_payee_id": transfer_payee_id,
+        "category_id": row["category_id"],
+        "memo": row["memo"],
+        "amount_cents": row["amount_cents"],
+        "match_tolerance_cents": 0,
+        "end_date": None,
+    }
 
 
 def enter_due(db: Session) -> tuple[int, list[dict]]:

@@ -351,8 +351,13 @@ def replace_payee(db: Session, payee_id: int, payload) -> None:
         transaction.payee_id = payload.destination_payee_id
         if transaction.source == "manual":
             transaction.match_tolerance_cents = 0
-    for schedule in db.scalars(select(ScheduledTransaction).where(ScheduledTransaction.payee_id == payee_id)).all():
-        schedule.payee_id = payload.destination_payee_id
+    for schedule in db.scalars(select(ScheduledTransaction).where(
+        (ScheduledTransaction.payee_id == payee_id) | (ScheduledTransaction.transfer_payee_id == payee_id)
+    )).all():
+        if schedule.payee_id == payee_id:
+            schedule.payee_id = payload.destination_payee_id
+        if schedule.transfer_payee_id == payee_id:
+            schedule.transfer_payee_id = payload.destination_payee_id
     for rule in db.scalars(select(PayeeRule).where(PayeeRule.payee_id == payee_id)).all():
         rule.payee_id = payload.destination_payee_id
     db.flush()

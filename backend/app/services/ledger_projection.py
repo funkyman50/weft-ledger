@@ -434,21 +434,30 @@ def payee_reference_facts(db: Session, payee_ids: set[int], *, now: datetime | N
                           original.plaid_removed_at, original.plaid_excluded_at,
                           original.match_tolerance_cents))
     schedules = db.scalars(select(ScheduledTransaction).where(
-        ScheduledTransaction.payee_id.in_(payee_ids),
+        (ScheduledTransaction.payee_id.in_(payee_ids)) | (ScheduledTransaction.transfer_payee_id.in_(payee_ids)),
     ).order_by(ScheduledTransaction.id)).all()
     for value in facts.values():
         value["groups"] = list(value["groups"].values())
     for schedule in schedules:
-        entries = facts[schedule.payee_id]["groups"]
-        snapshots = facts[schedule.payee_id]["snapshots"]
-        entries.append({"key": f"schedule:{schedule.id}", "transaction": None, "records": [], "schedule": {
-            "id": schedule.id, "account_name": context.accounts[schedule.account_id].name,
-            "date": schedule.next_date, "amount_cents": schedule.amount_cents,
-            "frequency": schedule.frequency, "memo": schedule.memo,
-        }})
-        snapshots.append(("schedule", schedule.id, schedule.account_id, schedule.next_date,
-                          schedule.payee_id, schedule.amount_cents, schedule.frequency,
-                          schedule.match_tolerance_cents, schedule.end_date))
+        matched_ids = {
+            identifier
+            for identifier in (schedule.payee_id, schedule.transfer_payee_id)
+            if identifier is not None and identifier in facts
+        }
+        for identifier in matched_ids:
+            receiving_only = schedule.payee_id != identifier and schedule.transfer_account_id is not None
+            account_id = schedule.transfer_account_id if receiving_only else schedule.account_id
+            assert account_id is not None
+            entries = facts[identifier]["groups"]
+            snapshots = facts[identifier]["snapshots"]
+            entries.append({"key": f"schedule:{schedule.id}", "transaction": None, "records": [], "schedule": {
+                "id": schedule.id, "account_name": context.accounts[account_id].name,
+                "date": schedule.next_date, "amount_cents": -schedule.amount_cents if receiving_only else schedule.amount_cents,
+                "frequency": schedule.frequency, "memo": schedule.memo,
+            }})
+            snapshots.append(("schedule", schedule.id, schedule.account_id, schedule.next_date,
+                              schedule.payee_id, schedule.transfer_payee_id, schedule.amount_cents,
+                              schedule.frequency, schedule.match_tolerance_cents, schedule.end_date))
     for identifier, value in facts.items():
         entries = value["groups"]
         entries.sort(key=lambda group: (

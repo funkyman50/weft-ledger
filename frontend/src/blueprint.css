@@ -453,6 +453,9 @@ button.bp-table-sort:hover { background: #eaf0fa; box-shadow: inset 0 -1px var(-
 .bp-transfer-popover.is-unlinked .bp-transfer-popover-icon { border-color: var(--bp-line); background: var(--bp-canvas); color: var(--bp-muted); }
 .bp-transfer-popover.is-attention .bp-transfer-popover-icon { border-color: var(--bp-line-amber); background: var(--bp-amber-soft); color: var(--bp-amber); }
 .bp-transfer-popover > p { margin: -2px 0 0; padding: 0 11px 10px 43px; }
+.bp-transfer-popover-detail { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 7px 11px; border-top: 1px solid var(--bp-line-soft); font-size: var(--bp-text-sm); }
+.bp-transfer-popover-detail > span { min-width: 0; overflow: hidden; color: var(--bp-muted); text-overflow: ellipsis; white-space: nowrap; }
+.bp-transfer-popover-detail > strong { flex: none; max-width: 55%; overflow: hidden; color: var(--bp-ink); font-size: var(--bp-text-md); text-overflow: ellipsis; white-space: nowrap; }
 .bp-transfer-popover > .bp-transfer-popover-error { color: var(--bp-red); }
 .bp-transfer-popover-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 8px 11px; border-top: 1px solid var(--bp-line-soft); background: var(--bp-tint); }
 .bp-transfer-popover-actions.is-confirming { justify-content: flex-end; }
@@ -1554,6 +1557,20 @@ button.bp-payee-transaction:hover:not(:disabled) { background: var(--bp-tint); }
 .bp-schedule-clear { display: inline-grid; width: var(--bp-action-sm); height: var(--bp-action-sm); flex: none; place-items: center; padding: 0; border: 0; border-radius: var(--bp-radius-sm); background: transparent; color: var(--bp-muted); }
 .bp-schedule-clear:hover, .bp-schedule-clear:focus-visible { outline: 0; background: var(--bp-red-soft); color: var(--bp-red); }
 .bp-schedule-clear svg { width: 11px; height: 11px; stroke-width: 2.2; }
+.bp-table tbody tr.is-editing.has-transfer-subrow > td { box-shadow: inset 0 1px #a9bce1; border-bottom-color: #c3d5f5; }
+.bp-table tbody tr.bp-schedule-transfer-subrow > td,
+.bp-table tbody tr.bp-schedule-transfer-subrow:hover > td { height: auto; padding: 5px 9px 6px; border-right: 0; background: var(--bp-blue-soft); box-shadow: inset 0 -1px #a9bce1; overflow: visible; white-space: normal; }
+.bp-schedule-transfer-subrow-inner { position: sticky; left: 0; display: flex; width: fit-content; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding-left: 8px; color: var(--bp-copy); font-size: var(--bp-text-sm); }
+.bp-schedule-transfer-lead { display: inline-flex; align-items: center; gap: 5px; color: var(--bp-blue-dark); font-weight: 700; white-space: nowrap; }
+.bp-schedule-transfer-lead svg { width: 12px; height: 12px; flex: none; color: var(--bp-blue); stroke-width: 2.2; }
+.bp-schedule-transfer-field { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.bp-schedule-transfer-label { color: var(--bp-copy); font-weight: 650; white-space: nowrap; }
+.bp-schedule-transfer-field > .bp-cell-picker { width: var(--bp-schedule-payee-width, 150px); border-color: #9db6e8; background: var(--bp-white); }
+.bp-schedule-transfer-suggested { padding: 0 5px; border-radius: var(--bp-radius-sm); background: var(--bp-white); border: 1px solid var(--bp-line-blue); color: var(--bp-blue-dark); font-size: var(--bp-text-xs); font-weight: 650; line-height: 1.6; }
+.bp-schedule-transfer-note { color: var(--bp-copy); font-size: var(--bp-text-sm); font-variant-numeric: tabular-nums; }
+.bp-schedule-transfer-note strong.is-positive { color: var(--bp-green); }
+.bp-schedule-transfer-note strong.is-negative { color: var(--bp-red); }
+.bp-schedule-transfer-clear { color: var(--bp-copy); }
 .bp-icon-flipped { transform: rotate(180deg); }
 .bp-schedule-error { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 9px; border-bottom: 1px solid var(--bp-line-red); background: var(--bp-red-soft); color: var(--bp-red); font-size: 10px; }
 

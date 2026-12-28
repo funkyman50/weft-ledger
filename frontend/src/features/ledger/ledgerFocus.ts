@@ -13,9 +13,9 @@ export function useEditorClickAway(sessionId: string | null, onSave?: () => void
       gesture = null
       if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || !(event.target instanceof Element)) return
       const target = event.target
-      const row = document.querySelector<HTMLElement>(`tr${scope}`)
-      if (!row || row.closest('[inert]')) return
-      const ownsFocus = row.contains(document.activeElement)
+      const rows = Array.from(document.querySelectorAll<HTMLElement>(`tr${scope}`))
+      if (!rows.length || rows[0].closest('[inert]')) return
+      const ownsFocus = rows.some((row) => row.contains(document.activeElement))
       const control = target.closest('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], label, summary, [contenteditable]')
       if (target.closest(scope)) {
         if (ownsFocus && !control) event.preventDefault()
@@ -81,10 +81,12 @@ export function useCleanEditorDismiss(sessionId: string | null, onDismiss: () =>
 }
 
 export function focusEntryField(sessionId: string, field?: string, previous?: HTMLElement | null) {
-  const row = document.querySelector<HTMLElement>(`tr[data-ledger-edit-session="${sessionId}"]`)
-  const cell = field ? row?.querySelector<HTMLElement>(`td[data-column="${field}"]`) ?? (field === 'amount_cents' ? row?.querySelector<HTMLElement>('td[data-column="outflow"]') : null) : null
+  const rows = Array.from(document.querySelectorAll<HTMLElement>(`tr[data-ledger-edit-session="${sessionId}"]`))
+  const row = rows[0]
+  const findInRows = (selector: string) => rows.map((item) => item.querySelector<HTMLElement>(selector)).find(Boolean) ?? null
+  const cell = field ? findInRows(`td[data-column="${field}"], [data-entry-field="${field}"]`) ?? (field === 'amount_cents' ? findInRows('td[data-column="outflow"]') : null) : null
   const target = cell?.querySelector<HTMLElement>('input:not(:disabled), button:not(:disabled)')
-    ?? (previous?.isConnected && row?.contains(previous) && previous.closest('td.has-cell-editor') ? previous : null)
+    ?? (previous?.isConnected && rows.some((item) => item.contains(previous)) && (previous.closest('td.has-cell-editor') || previous.closest('[data-entry-field]')) ? previous : null)
     ?? (sessionId !== 'schedule' ? row?.querySelector<HTMLElement>('[data-ledger-date-trigger]:not(:disabled)') : null)
     ?? row?.querySelector<HTMLElement>('td.has-cell-editor button:not(:disabled), td.has-cell-editor input:not(:disabled)')
   if (!document.querySelector('.bp-modal-overlay')) target?.focus({ preventScroll: true })

@@ -102,6 +102,7 @@ def _reference_image(connection, transactions, allocations, schedules=(), relati
         row["category_id"] for row in transactions if row["category_id"] is not None
     } | {row["category_id"] for row in allocations if row["category_id"] is not None}
     payee_ids = {row["payee_id"] for row in transactions if row["payee_id"] is not None}
+    payee_ids.update(row["transfer_payee_id"] for row in schedules if row["transfer_payee_id"] is not None)
     categories = _rows_for_ids(connection, Category.__table__, category_ids, Category.id)
     payees = _rows_for_ids(connection, Payee.__table__, payee_ids, Payee.id)
     accounts = _rows_for_ids(connection, Account.__table__, account_ids, Account.id)
@@ -234,6 +235,7 @@ def _without_new(snapshot, absent):
     account_ids.update(_handoff_targets(value["automatic_transfers"]))
     category_ids = {row["category_id"] for row in referenced if row["category_id"] is not None} | {row["category_id"] for row in value["allocations"] if row["category_id"] is not None}
     payee_ids = {row["payee_id"] for row in referenced if row["payee_id"] is not None}
+    payee_ids.update(row["transfer_payee_id"] for row in value["schedules"] if row["transfer_payee_id"] is not None)
     value["references"] = {
         "accounts": [row for row in snapshot["references"]["accounts"] if row["id"] in account_ids],
         "categories": [row for row in snapshot["references"]["categories"] if row["id"] in category_ids],

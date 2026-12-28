@@ -859,10 +859,17 @@ def unlink(db: Session, source_id: int, token: str) -> dict:
     return _transfer_result(db, source, partner)
 
 
-def enter_scheduled(db: Session, payload, *, description: str, source_approved: bool) -> tuple[Transaction, Transaction]:
+def enter_scheduled(
+    db: Session,
+    payload,
+    *,
+    description: str,
+    source_approved: bool,
+    counterpart_payee_id: int,
+) -> tuple[Transaction, Transaction]:
     source = ledger.create_manual_transaction(db, payload, approved=False, description=description)
     destination = _validate_source(db, source)
-    partner = _create_counterpart(db, source, destination, payee_id=source.payee_id, teach=False)
+    partner = _create_counterpart(db, source, destination, payee_id=counterpart_payee_id, teach=False)
     _link(db, source, partner)
     source.approved = source_approved
     partner.approved = False

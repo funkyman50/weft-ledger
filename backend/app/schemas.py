@@ -1246,6 +1246,7 @@ class ScheduleDefinition(BaseModel):
     anchor_day: Annotated[StrictInt, Field(ge=1, le=31)] | None = None
     payee_id: PositiveInt
     transfer_account_id: PositiveInt | None = None
+    transfer_payee_id: PositiveInt | None = None
     category_id: PositiveInt | None = None
     memo: str = ""
     amount_cents: SafeCents
@@ -1571,6 +1572,7 @@ class ScheduleRowOut(BaseModel):
     anchor_day: int | None
     payee_id: int
     transfer_account_id: int | None = None
+    transfer_payee_id: int | None = None
     category_id: int | None
     memo: str
     amount_cents: int
@@ -1578,6 +1580,7 @@ class ScheduleRowOut(BaseModel):
     end_date: date_ | None
     account_name: str
     payee_name: str | None
+    transfer_payee_name: str | None = None
     category_name: str | None
     pause_reason: str | None
     edit_token: str

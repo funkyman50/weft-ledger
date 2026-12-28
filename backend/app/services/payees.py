@@ -418,7 +418,14 @@ def reference_previews(db: Session, payees: list[Payee], *, now: datetime | None
 def unused_deletion_plan(db: Session) -> list[dict]:
     now = datetime.now()
     displayed = ledger_projection.payee_assignment_counts(db, now=now)
-    scheduled = set(db.scalars(select(ScheduledTransaction.payee_id)).all())
+    scheduled = {
+        identifier
+        for owner_id, transfer_id in db.execute(
+            select(ScheduledTransaction.payee_id, ScheduledTransaction.transfer_payee_id)
+        ).all()
+        for identifier in (owner_id, transfer_id)
+        if identifier is not None
+    }
     candidates = [payee for payee in db.scalars(
         select(Payee).where(Payee.kind == "ordinary").order_by(Payee.name_key, Payee.id)
     ).all() if not displayed.get(payee.id, 0) and payee.id not in scheduled]
@@ -533,19 +540,22 @@ def out(db: Session, payee: Payee, *, schedule_count: int | None = None) -> dict
         "remembered_category_id": payee.remembered_category_id,
         "default_category_prompt_dismissed": payee.default_category_prompt_dismissed,
         "schedule_count": schedule_count if schedule_count is not None else db.scalar(
-            select(func.count()).select_from(ScheduledTransaction).where(ScheduledTransaction.payee_id == payee.id)
+            select(func.count()).select_from(ScheduledTransaction).where(
+                (ScheduledTransaction.payee_id == payee.id) | (ScheduledTransaction.transfer_payee_id == payee.id)
+            )
         ),
     }
 
 
 def list_out(db: Session) -> list[dict]:
     labels = payee_identity.names(db)
-    scheduled: dict[int, int] = {
-        payee_id: count
-        for payee_id, count in db.execute(
-            select(ScheduledTransaction.payee_id, func.count()).group_by(ScheduledTransaction.payee_id)
-        ).all()
-    }
+    scheduled: dict[int, int] = {}
+    for owner_id, transfer_id in db.execute(
+        select(ScheduledTransaction.payee_id, ScheduledTransaction.transfer_payee_id)
+    ).all():
+        scheduled[owner_id] = scheduled.get(owner_id, 0) + 1
+        if transfer_id is not None and transfer_id != owner_id:
+            scheduled[transfer_id] = scheduled.get(transfer_id, 0) + 1
     return [{**out(db, payee, schedule_count=scheduled.get(payee.id, 0)), "name": labels[payee.id]}
             for payee in db.scalars(select(Payee).order_by(Payee.name_key, Payee.id)).all()]
 

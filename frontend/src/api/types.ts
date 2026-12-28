@@ -651,6 +651,7 @@ export interface ScheduleDefinition {
   anchor_day?: number | null
   payee_id: number | null
   transfer_account_id: number | null
+  transfer_payee_id: number | null
   category_id: number | null
   memo: string
   amount_cents: number
@@ -662,6 +663,7 @@ export interface ScheduledTransaction extends ScheduleDefinition {
   id: number
   account_name: string
   payee_name: string | null
+  transfer_payee_name: string | null
   category_name: string | null
   pause_reason: string | null
   edit_token: string

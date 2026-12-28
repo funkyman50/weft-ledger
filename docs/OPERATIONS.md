@@ -105,7 +105,7 @@ If startup reports unreadable DB with `-journal`, `-wal`, or `-shm` sidecars pre
 
 ## Schema revisions
 
-Only **schema revision 38** ([schema.sql](../backend/app/schema.sql)) is supported. There is no automatic migration or historical-format support; startup and restore share [schema_admission.py](../backend/app/schema_admission.py) (revision, schema objects, integrity, foreign keys, payee-rule amount directions, icon-library rules) and refuse mismatches without modifying saved data.
+Only **schema revision 39** ([schema.sql](../backend/app/schema.sql)) is supported. There is no automatic migration or historical-format support; startup and restore share [schema_admission.py](../backend/app/schema_admission.py) (revision, schema objects, integrity, foreign keys, payee-rule amount directions, icon-library rules) and refuse mismatches without modifying saved data.
 
 - A future schema change requires an explicitly reviewed one-time preserving upgrade procedure validated on isolated data before touching the live database, followed by a verified current-format backup before acceptance. See [data protection](contract/system.md#data-protection-and-schema-upgrades).
 - [category_seeds.sql](../backend/app/category_seeds.sql) seeds 17 ordinary categories and 65 subcategories on fresh databases only and never modifies or reseeds an existing installation.

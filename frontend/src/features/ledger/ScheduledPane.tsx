@@ -1,7 +1,7 @@
 import { accountInScope, isCombinedScope, type AccountScope } from '../../lib/accountScope'
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowRightLeft, ArrowUpFromDot, CalendarPlus, Check, ChevronDown, ChevronRight, ChevronUp, Ghost, X } from 'lucide-react'
+import { ArrowRightLeft, ArrowUpFromDot, CalendarPlus, Check, ChevronDown, ChevronRight, ChevronUp, CornerDownRight, Ghost, X } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { ApiError, apiClient } from '../../api/client'
 import { localDate } from '../../lib/date'
@@ -41,21 +41,21 @@ function lookAheadThrough(today: string, lookAhead: ScheduleLookAhead): string |
   return new Date(through).toISOString().slice(0, 10)
 }
 
-type Draft = { definition: ScheduleDefinition; amount: string; tolerance: string; original: ScheduledTransaction | null; baseline?: ScheduleDefinition; categoryProtected?: boolean; categoryAutofilled?: boolean; payeeSuggestionKey?: string; entryOrigin?: 'schedule' | 'transfer'; chooseAccountFirst?: boolean; entryColumn?: string }
+type Draft = { definition: ScheduleDefinition; amount: string; tolerance: string; original: ScheduledTransaction | null; baseline?: ScheduleDefinition; categoryProtected?: boolean; categoryAutofilled?: boolean; payeeSuggestionKey?: string; transferPayeeSuggestionKey?: string; transferPayeeTouched?: boolean; entryOrigin?: 'schedule' | 'transfer'; chooseAccountFirst?: boolean; entryColumn?: string }
 type RowMenu = { row: ScheduledTransaction; left: number; top: number; origin: HTMLElement }
 export type ScheduleGuard = { blocked: boolean; blockedReason?: string; recoveryOwned: boolean; newEntry?: boolean; existingEntry?: boolean; dismissible?: boolean; requestLeave?: () => Promise<EditorCompletion> }
 
 function scheduleRowKey(row: ScheduledTransaction): string { return `${row.id}${row.mirror ? '-mirror' : ''}` }
 
 function definitionFromRow(row: ScheduledTransaction): ScheduleDefinition {
-  return { account_id: row.account_id, next_date: row.next_date, frequency: row.frequency, anchor_day: row.anchor_day, payee_id: row.payee_id, transfer_account_id: row.transfer_account_id, category_id: row.category_id, memo: row.memo, amount_cents: row.amount_cents, match_tolerance_cents: row.match_tolerance_cents, end_date: row.end_date }
+  return { account_id: row.account_id, next_date: row.next_date, frequency: row.frequency, anchor_day: row.anchor_day, payee_id: row.payee_id, transfer_account_id: row.transfer_account_id, transfer_payee_id: row.transfer_payee_id, category_id: row.category_id, memo: row.memo, amount_cents: row.amount_cents, match_tolerance_cents: row.match_tolerance_cents, end_date: row.end_date }
 }
 
 const TOLERANCE_TITLE = 'Maximum dollar difference for matching the same Payee. Zero requires an exact amount.'
 
 function hasScheduleWork({ definition, amount, tolerance, original, baseline }: Draft): boolean {
   if (original) return parseLedgerAmount(tolerance) !== original.match_tolerance_cents || parseLedgerAmount(amount) !== original.amount_cents || Object.entries(definitionFromRow(original)).some(([key, value]) => definition[key as keyof ScheduleDefinition] !== value)
-  return !baseline || Boolean(amount.trim() || parseLedgerAmount(tolerance) !== 0 || definition.payee_id !== null || definition.transfer_account_id !== null || definition.category_id !== null || definition.memo.trim() || definition.next_date !== baseline.next_date || definition.account_id !== baseline.account_id || definition.frequency !== baseline.frequency || definition.end_date !== baseline.end_date)
+  return !baseline || Boolean(amount.trim() || parseLedgerAmount(tolerance) !== 0 || definition.payee_id !== null || definition.transfer_account_id !== null || definition.transfer_payee_id !== null || definition.category_id !== null || definition.memo.trim() || definition.next_date !== baseline.next_date || definition.account_id !== baseline.account_id || definition.frequency !== baseline.frequency || definition.end_date !== baseline.end_date)
 }
 
 export function ScheduledPane({ accountId, accounts, payees, categories, page, loadError, visible, height, lookAhead, onLookAheadChange, showProjectedBalance, onProjectedBalanceChange, balancePending, blocked, separateAmountColumns, seed, onSeedConsumed, onToggle, onHeightChange, onGuardChange, onNotice, onInspect, onEntered, onRefresh, onOpenAccount, onEditPayee, formatDate, canRequestEntry, onRequestWorkspaceAction, selectionSlot, registerSelected, onSelectionChange }: {
@@ -98,7 +98,7 @@ export function ScheduledPane({ accountId, accounts, payees, categories, page, l
   const [recovery, setRecovery] = useState<{ saved: boolean; selectionToClear: string | null } | null>(null)
   const [createPending, setCreatePending] = useState(false)
   const [createRecovery, setCreateRecovery] = useState(false)
-  const [createError, setCreateError] = useState<string | null>(null)
+  const [createError, setCreateError] = useState<{ field: 'payee_id' | 'transfer_payee_id'; message: string } | null>(null)
   const createPendingRef = useRef(false)
   const createRecoveryRef = useRef(false)
   const [deleting, setDeleting] = useState<ScheduledTransaction | null>(null)
@@ -127,6 +127,7 @@ export function ScheduledPane({ accountId, accounts, payees, categories, page, l
   const leaveRef = useRef<() => Promise<EditorCompletion>>(() => Promise.resolve('retained'))
   const requestLeave = useCallback(() => leaveRef.current(), [])
   const draftRowRef = useRef<HTMLTableRowElement>(null)
+  const transferSubrowRef = useRef<HTMLTableRowElement>(null)
   const areaRef = useRef<HTMLDivElement>(null)
   const draftKey = draft ? draft.original?.id ?? 'new' : null
   const queryClient = useQueryClient()
@@ -177,11 +178,29 @@ export function ScheduledPane({ accountId, accounts, payees, categories, page, l
   useEffect(() => {
     if (!seed) return
     clearSelection()
-    setDraft({ definition: seed, amount: (seed.amount_cents / 100).toFixed(2), tolerance: (seed.match_tolerance_cents / 100).toFixed(2), original: null })
+    setDraft({ definition: seed, amount: (seed.amount_cents / 100).toFixed(2), tolerance: (seed.match_tolerance_cents / 100).toFixed(2), original: null, transferPayeeTouched: seed.transfer_payee_id !== null })
     setError(null)
     setCreateError(null)
     onSeedConsumed()
   }, [onSeedConsumed, seed])
+  const hasTransferSubrow = draft !== null && draft.definition.transfer_account_id !== null
+  useEffect(() => {
+    if (hasTransferSubrow) transferSubrowRef.current?.scrollIntoView({ block: 'nearest' })
+  }, [hasTransferSubrow, draftKey])
+  useLayoutEffect(() => {
+    if (!hasTransferSubrow) return
+    const primary = draftRowRef.current?.querySelector<HTMLElement>('td[data-column="payee"] .bp-cell-picker:first-child')
+    const subrow = transferSubrowRef.current
+    if (!primary || !subrow) return
+    const syncWidth = () => {
+      const width = Math.round(primary.getBoundingClientRect().width)
+      if (width > 0) subrow.style.setProperty('--bp-schedule-payee-width', `${width}px`)
+    }
+    syncWidth()
+    const observer = new ResizeObserver(syncWidth)
+    observer.observe(primary)
+    return () => observer.disconnect()
+  }, [hasTransferSubrow, draftKey, showAccount, separateAmountColumns, balanceVisible])
   useEffect(() => {
     if (draftKey === null) return
     const current = draftRef.current
@@ -209,21 +228,33 @@ export function ScheduledPane({ accountId, accounts, payees, categories, page, l
       next.definition.category_id = null
       next.categoryAutofilled = false
     }
-    if ('transfer_account_id' in changes && changes.transfer_account_id !== current.definition.transfer_account_id && current.payeeSuggestionKey) {
-      next.definition.payee_id = null
-      next.payeeSuggestionKey = undefined
+    if ('transfer_account_id' in changes && changes.transfer_account_id !== current.definition.transfer_account_id) {
+      if (current.payeeSuggestionKey) {
+        next.definition.payee_id = null
+        next.payeeSuggestionKey = undefined
+      }
+      next.definition.transfer_payee_id = current.original !== null && changes.transfer_account_id !== null && changes.transfer_account_id === current.original.transfer_account_id
+        ? current.original.transfer_payee_id : null
+      next.transferPayeeSuggestionKey = undefined
+      next.transferPayeeTouched = false
     }
     if ('payee_id' in changes) next.payeeSuggestionKey = undefined
+    if ('transfer_payee_id' in changes) {
+      next.transferPayeeSuggestionKey = undefined
+      next.transferPayeeTouched = true
+    }
     if (!('category_id' in changes) && 'payee_id' in changes && changes.payee_id !== current.definition.payee_id && next.definition.transfer_account_id === null && !current.original && canAutofillPayeeCategory(current.definition.category_id, current.categoryProtected, current.categoryAutofilled)) {
       next.definition.category_id = payeeEntryCategory(changes.payee_id ?? null, payees, categories)
       next.categoryAutofilled = next.definition.category_id !== null
     }
     return next
   })
-  const selectCreatedPayee = (origin: Draft, payee: Payee) => {
+  const selectCreatedPayee = (origin: Draft, payee: Payee, field: 'payee_id' | 'transfer_payee_id') => {
     if (draftRef.current !== origin) return false
-    const next = { ...origin, definition: { ...origin.definition, payee_id: payee.id }, payeeSuggestionKey: undefined }
-    if (next.definition.transfer_account_id === null && !origin.original && canAutofillPayeeCategory(origin.definition.category_id, origin.categoryProtected, origin.categoryAutofilled)) {
+    const next: Draft = field === 'transfer_payee_id'
+      ? { ...origin, definition: { ...origin.definition, transfer_payee_id: payee.id }, transferPayeeSuggestionKey: undefined, transferPayeeTouched: true }
+      : { ...origin, definition: { ...origin.definition, payee_id: payee.id }, payeeSuggestionKey: undefined }
+    if (field === 'payee_id' && next.definition.transfer_account_id === null && !origin.original && canAutofillPayeeCategory(origin.definition.category_id, origin.categoryProtected, origin.categoryAutofilled)) {
       next.definition.category_id = payeeEntryCategory(payee.id, [payee], categories)
       next.categoryAutofilled = next.definition.category_id !== null
     }
@@ -231,33 +262,33 @@ export function ScheduledPane({ accountId, accounts, payees, categories, page, l
     setDraft(next)
     return true
   }
-  const createQuickPayee = async (name: string) => {
+  const createQuickPayee = async (name: string, field: 'payee_id' | 'transfer_payee_id' = 'payee_id') => {
     const origin = draftRef.current
     if (!origin || lockedRef.current || createPendingRef.current || createRecoveryRef.current) return false
     createPendingRef.current = true
     setCreatePending(true)
     setCreateError(null)
     try {
-      return selectCreatedPayee(origin, await createPayee.mutateAsync({ name }))
+      return selectCreatedPayee(origin, await createPayee.mutateAsync({ name }), field)
     } catch (caught) {
       const conflict = caught instanceof ApiError && caught.code === 'payee_name_conflict'
         ? (caught.detail as { payee?: Payee } | undefined)?.payee : undefined
       if (conflict) {
         queryClient.setQueryData<Payee[]>(['payees'], (current) => [...(current ?? []).filter((payee) => payee.id !== conflict.id), conflict].sort((left, right) => left.name.localeCompare(right.name)))
         void queryClient.invalidateQueries({ queryKey: ['payees'] }).catch(() => undefined)
-        return selectCreatedPayee(origin, conflict)
+        return selectCreatedPayee(origin, conflict, field)
       }
       if (!(caught instanceof ApiError) || caught.status >= 500) {
         createRecoveryRef.current = true
         setCreateRecovery(true)
-      } else setCreateError(caught.message)
+      } else setCreateError({ field, message: caught.message })
       return false
     } finally {
       createPendingRef.current = false
       setCreatePending(false)
     }
   }
-  const recoverQuickCreate = async () => {
+  const recoverQuickCreate = async (field: 'payee_id' | 'transfer_payee_id' = 'payee_id') => {
     if (!createRecoveryRef.current || createPendingRef.current) return
     createPendingRef.current = true
     setCreatePending(true)
@@ -267,7 +298,7 @@ export function ScheduledPane({ accountId, accounts, payees, categories, page, l
       queryClient.setQueryData(['payees'], await apiClient.get<Payee[]>('/api/payees'))
       createRecoveryRef.current = false
       setCreateRecovery(false)
-    } catch { setCreateError('Refresh failed. Create remains blocked until it can be inspected.') }
+    } catch { setCreateError({ field, message: 'Refresh failed. Create remains blocked until it can be inspected.' }) }
     finally { createPendingRef.current = false; setCreatePending(false) }
   }
   const editPayee = (id: number) => {
@@ -288,17 +319,41 @@ export function ScheduledPane({ accountId, accounts, payees, categories, page, l
     if (!current || current.original || current.definition.transfer_account_id === null || !validEntryDate(current.definition.next_date)) return
     const key = `${current.definition.account_id}:${current.definition.transfer_account_id}:${current.definition.next_date}:${suggestionDirection}`
     if (current.payeeSuggestionKey === key) return
-    if (current.payeeSuggestionKey) { setDraft({ ...current, definition: { ...current.definition, payee_id: null }, payeeSuggestionKey: undefined }); return }
+    if (current.payeeSuggestionKey) {
+      setDraft((latest) => latest && latest.payeeSuggestionKey === current.payeeSuggestionKey ? { ...latest, definition: { ...latest.definition, payee_id: null }, payeeSuggestionKey: undefined } : latest)
+      return
+    }
     if (current.definition.payee_id !== null) return
     const controller = new AbortController()
     const params = new URLSearchParams({ account_id: String(current.definition.account_id), transfer_account_id: String(current.definition.transfer_account_id), direction: String(suggestionDirection), on_date: current.definition.next_date })
     void apiClient.get<{ payee_id: number | null }>(`/api/transactions/transfer-payee-suggestion?${params}`, controller.signal).then(({ payee_id }) => {
-      const latest = draftRef.current
-      if (controller.signal.aborted || createPendingRef.current || !latest || latest.original || latest.definition.payee_id !== null || latest.definition.account_id !== current.definition.account_id || latest.definition.transfer_account_id !== current.definition.transfer_account_id || latest.definition.next_date !== current.definition.next_date || (Math.sign(parseLedgerAmount(latest.amount) ?? 0) || -1) !== suggestionDirection || payee_id === null) return
-      setDraft({ ...latest, definition: { ...latest.definition, payee_id }, payeeSuggestionKey: key })
+      if (controller.signal.aborted || createPendingRef.current || payee_id === null) return
+      setDraft((latest) => !latest || latest.original || latest.definition.payee_id !== null || latest.definition.account_id !== current.definition.account_id || latest.definition.transfer_account_id !== current.definition.transfer_account_id || latest.definition.next_date !== current.definition.next_date || (Math.sign(parseLedgerAmount(latest.amount) ?? 0) || -1) !== suggestionDirection
+        ? latest : { ...latest, definition: { ...latest.definition, payee_id }, payeeSuggestionKey: key })
     }).catch(() => undefined)
     return () => controller.abort()
   }, [draft?.definition.account_id, draft?.definition.transfer_account_id, draft?.definition.next_date, draft?.definition.payee_id, draft?.payeeSuggestionKey, suggestionDirection])
+  useEffect(() => {
+    const current = draftRef.current
+    if (!current || current.transferPayeeTouched || current.definition.transfer_account_id === null || !validEntryDate(current.definition.next_date)) return
+    if (current.original && current.definition.transfer_account_id === current.original.transfer_account_id) return
+    const counterpartDirection = -suggestionDirection
+    const key = `${current.definition.transfer_account_id}:${current.definition.account_id}:${current.definition.next_date}:${counterpartDirection}`
+    if (current.transferPayeeSuggestionKey === key) return
+    if (current.transferPayeeSuggestionKey) {
+      setDraft((latest) => latest && latest.transferPayeeSuggestionKey === current.transferPayeeSuggestionKey ? { ...latest, definition: { ...latest.definition, transfer_payee_id: null }, transferPayeeSuggestionKey: undefined } : latest)
+      return
+    }
+    if (current.definition.transfer_payee_id !== null) return
+    const controller = new AbortController()
+    const params = new URLSearchParams({ account_id: String(current.definition.transfer_account_id), transfer_account_id: String(current.definition.account_id), direction: String(counterpartDirection), on_date: current.definition.next_date })
+    void apiClient.get<{ payee_id: number | null }>(`/api/transactions/transfer-payee-suggestion?${params}`, controller.signal).then(({ payee_id }) => {
+      if (controller.signal.aborted || createPendingRef.current || payee_id === null) return
+      setDraft((latest) => !latest || latest.transferPayeeTouched || latest.definition.transfer_payee_id !== null || latest.definition.account_id !== current.definition.account_id || latest.definition.transfer_account_id !== current.definition.transfer_account_id || latest.definition.next_date !== current.definition.next_date || -(Math.sign(parseLedgerAmount(latest.amount) ?? 0) || -1) !== counterpartDirection
+        ? latest : { ...latest, definition: { ...latest.definition, transfer_payee_id: payee_id }, transferPayeeSuggestionKey: key })
+    }).catch(() => undefined)
+    return () => controller.abort()
+  }, [draft?.definition.account_id, draft?.definition.transfer_account_id, draft?.definition.next_date, draft?.definition.transfer_payee_id, draft?.original, draft?.transferPayeeSuggestionKey, draft?.transferPayeeTouched, suggestionDirection])
   const chooseAccount = (value: string) => {
     const current = draftRef.current
     const row = draftRowRef.current
@@ -346,7 +401,7 @@ export function ScheduledPane({ accountId, accounts, payees, categories, page, l
       const day = new Date(`${page.today}T12:00:00`)
       day.setDate(day.getDate() + 1)
       const tomorrow = localDate(day)
-      const definition: ScheduleDefinition = { account_id: typeof accountId === 'number' ? accountId : eligibleSources[0].id, next_date: tomorrow, frequency: 'monthly', payee_id: null, transfer_account_id: null, category_id: null, memo: '', amount_cents: 0, match_tolerance_cents: 0, end_date: null }
+      const definition: ScheduleDefinition = { account_id: typeof accountId === 'number' ? accountId : eligibleSources[0].id, next_date: tomorrow, frequency: 'monthly', payee_id: null, transfer_account_id: null, transfer_payee_id: null, category_id: null, memo: '', amount_cents: 0, match_tolerance_cents: 0, end_date: null }
       clearSelection()
       setDraft({ original: null, amount: '', tolerance: '0', definition, baseline: definition, entryOrigin, chooseAccountFirst: entryOrigin === 'transfer' && showAccount })
       setError(null)
@@ -479,6 +534,7 @@ export function ScheduledPane({ accountId, accounts, payees, categories, page, l
     }
     const tolerance = parseLedgerAmount(current.tolerance)
     if (tolerance === null || !Number.isSafeInteger(tolerance) || tolerance < 0 || tolerance > 0 && parseLedgerAmount(current.amount) === 0) issues.push({ field: 'match_tolerance_cents', message: 'Enter a nonnegative +/- Match amount; zero amounts require 0.' })
+    if (definition.transfer_payee_id !== null && !payees.some((item) => item.id === definition.transfer_payee_id)) issues.push({ field: 'transfer_payee_id', message: 'Choose a saved receiving payee, or match the source payee.' })
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
     return entryExit.request({ reason, hasWork: hasScheduleWork(current), issues, save: () => persistDraft(current), discard: () => !lockedRef.current && cancelDraft(), focus: () => focusEntryField('schedule', reason === 'save' ? issues[0]?.field : undefined, previous) })
   }
@@ -488,7 +544,7 @@ export function ScheduledPane({ accountId, accounts, payees, categories, page, l
   const enterNow = (row: ScheduledTransaction) => requestRowAction(row, (current) => { void execute(() => apiClient.post(`/api/schedules/${current.id}/enter-now`, { edit_token: current.edit_token }), 'Occurrence entered.', { entered: true, selectionToClear: scheduleRowKey(current) }) }, 'enter_now')
   const skip = (row: ScheduledTransaction) => requestRowAction(row, (current) => { void execute(() => apiClient.post(`/api/schedules/${current.id}/skip`, { edit_token: current.edit_token }), 'Occurrence skipped.', { selectionToClear: scheduleRowKey(current) }) }, 'skip')
   const actionsBlocked = locked || hasBulkChanges || bulkConfirmation !== null || draft?.original === null
-  const removeTransfer = (row: ScheduledTransaction) => requestRowAction(row, (current) => { void execute(() => apiClient.put(`/api/schedules/${current.id}`, { ...definitionFromRow(current), transfer_account_id: null, edit_token: current.edit_token }), 'Transfer removed from schedule.', { selectionToClear: scheduleRowKey(current) }) }, 'edit')
+  const removeTransfer = (row: ScheduledTransaction) => requestRowAction(row, (current) => { void execute(() => apiClient.put(`/api/schedules/${current.id}`, { ...definitionFromRow(current), transfer_account_id: null, transfer_payee_id: null, edit_token: current.edit_token }), 'Transfer removed from schedule.', { selectionToClear: scheduleRowKey(current) }) }, 'edit')
 
   const changeSelection = (action: () => void) => {
     if (lockedRef.current || busyRef.current || bulkConfirmation) return
@@ -546,24 +602,63 @@ export function ScheduledPane({ accountId, accounts, payees, categories, page, l
   }
 
   const editorChanged = Boolean(draft && (!draft.original || hasScheduleWork(draft)))
-  const editor = draft && <tr ref={draftRowRef} data-ledger-edit-session="schedule" className="is-editing" inert={pending || createPending || createRecovery} aria-busy={pending || createPending} onKeyDownCapture={(event) => { if (isComposingKey(event.nativeEvent)) return; if (event.key === 'Enter' && event.repeat) { event.preventDefault(); event.stopPropagation() } }} onKeyDown={keyActions}>
-    {/* FilterSelect requires onAdvance for Enter/Tab acceptance, even when chooseAccount owns the initial Payee continuation. */}
-    {showAccount && <td className="has-cell-editor bp-schedule-select" data-column="account"><FilterSelect ariaLabel="Schedule account" sessionId="schedule" onAdvance={draft.chooseAccountFirst ? () => undefined : focusNextLedgerCell} autoFocus={false} popupWidth={200} value={String(draft.definition.account_id)} options={sourceOptions.map((account) => ({ value: String(account.id), label: account.name }))} onChange={chooseAccount} /></td>}
-    <td className="has-cell-editor bp-schedule-select" data-column="frequency"><FilterSelect ariaLabel="Schedule frequency" sessionId="schedule" onAdvance={focusNextLedgerCell} autoFocus={false} popupWidth={146} value={draft.definition.frequency} options={SCHEDULE_FREQUENCIES} onChange={(value) => change({ frequency: value as ScheduleFrequency })} /></td>
-    <td className="has-cell-editor" data-column="date"><LedgerDatePicker onAdvance={focusNextLedgerCell} ariaLabel="Schedule next date" sessionId="schedule" value={draft.definition.next_date} onChange={(value) => change({ next_date: value, anchor_day: null, end_date: draft.definition.end_date !== null && draft.definition.end_date < value ? value : draft.definition.end_date })} /></td>
-    <td className="has-cell-editor" data-column="end_date">{draft.definition.end_date === null
-      ? <button className="bp-cell-picker" type="button" aria-label="Add an end date" onClick={() => change({ end_date: draft.definition.next_date })}><span className="is-empty">No end</span><CalendarPlus aria-hidden="true" /></button>
-      : <span className="bp-schedule-end-edit"><LedgerDatePicker onAdvance={focusNextLedgerCell} ariaLabel="Schedule end date" sessionId="schedule" value={draft.definition.end_date} onChange={(value) => change({ end_date: value })} /><button className="bp-schedule-clear" type="button" aria-label="Remove end date" title="Remove end date" onClick={() => change({ end_date: null })}><X aria-hidden="true" /></button></span>}</td>
-    <td className="has-cell-editor" data-column="payee"><span className="bp-payee-cell"><LedgerOptionPicker onAdvance={focusNextLedgerCell} ariaLabel="Schedule payee" sessionId="schedule" value={draft.definition.payee_id} options={ledgerPayeeOptions(payees, draft.definition.payee_id)} emptyLabel="Choose payee" allowEmpty={false} onChange={(payeeId) => { dismissTransferShortcut(); change({ payee_id: payeeId }) }} onEditPayee={editPayee} onCreatePayee={createQuickPayee} createPending={createPending} createError={createError} createRecovery={createRecovery} onRecoverCreate={recoverQuickCreate} onCreateQueryChange={() => setCreateError(null)} /><LedgerTransferPicker ariaLabel="Schedule transfer" sessionId="schedule" accounts={accounts} sourceAccountId={draft.definition.account_id} value={draft.definition.transfer_account_id} onChange={(transfer_account_id) => { dismissTransferShortcut(); change({ transfer_account_id }) }} tabIndex={draft.entryOrigin === 'schedule' ? -1 : undefined} onAdvance={() => focusEntryField('schedule', 'payee')} /></span></td>
-    <td className="has-cell-editor" data-column="category"><LedgerCategoryPicker onAdvance={focusNextLedgerCell} ariaLabel="Schedule category" sessionId="schedule" value={draft.definition.category_id} categories={categories} emptyLabel="Uncategorized" onChange={(categoryId) => change({ category_id: categoryId })} /></td>
-    <td className="has-cell-editor" data-column="memo"><LedgerMemoInput value={draft.definition.memo} onChange={(memo) => change({ memo })} onCommit={() => save()} onCancel={requestCancel} /></td>
-    {separateAmountColumns
-      ? (['outflow', 'inflow'] as const).map((direction) => <td key={direction} className="has-cell-editor" data-column={direction}><LedgerDirectionalAmountInput aria-label={`Schedule ${direction}`} value={draft.amount} direction={direction} onChange={(amount) => setDraft((current) => current ? { ...current, amount } : null)} /></td>)
-      : <td className="has-cell-editor" data-column="amount_cents"><LedgerAmountInput value={draft.amount} onChange={(amount) => setDraft((current) => current ? { ...current, amount } : null)} onCommit={() => save()} onCancel={requestCancel} /></td>}
-    <td className="has-cell-editor" data-column="match_tolerance_cents" title={TOLERANCE_TITLE}><LedgerAmountInput ariaLabel="Schedule +/- Match" value={draft.tolerance} onChange={(tolerance) => setDraft((current) => current ? { ...current, tolerance } : null)} onCommit={() => save()} onCancel={requestCancel} /></td>
-    {balanceVisible && <td data-column="projected_balance_cents" />}
-    <td data-column="actions"><LedgerEditorActions noun="schedule" isNew={!draft.original} disabled={locked} unchanged={!editorChanged} onSave={save} onCancel={requestCancel} /></td>
-  </tr>
+  const draftTargetAccount = draft?.definition.transfer_account_id !== null && draft ? accounts.find((account) => account.id === draft.definition.transfer_account_id) : undefined
+  const effectiveTransferPayeeId = draft ? draft.definition.transfer_payee_id ?? draft.definition.payee_id : null
+  const draftAmountCents = draft ? parseLedgerAmount(draft.amount) ?? 0 : 0
+  const editorColumnCount = (showAccount ? 1 : 0) + (separateAmountColumns ? 10 : 9) + (balanceVisible ? 1 : 0)
+  const editorKeyCapture = (event: ReactKeyboardEvent) => { if (isComposingKey(event.nativeEvent)) return; if (event.key === 'Enter' && event.repeat) { event.preventDefault(); event.stopPropagation() } }
+  const editor = draft && <>
+    <tr ref={draftRowRef} data-ledger-edit-session="schedule" className={`is-editing${draft.definition.transfer_account_id !== null ? ' has-transfer-subrow' : ''}`} inert={pending || createPending || createRecovery} aria-busy={pending || createPending} onKeyDownCapture={editorKeyCapture} onKeyDown={keyActions}>
+      {/* FilterSelect requires onAdvance for Enter/Tab acceptance, even when chooseAccount owns the initial Payee continuation. */}
+      {showAccount && <td className="has-cell-editor bp-schedule-select" data-column="account"><FilterSelect ariaLabel="Schedule account" sessionId="schedule" onAdvance={draft.chooseAccountFirst ? () => undefined : focusNextLedgerCell} autoFocus={false} popupWidth={200} value={String(draft.definition.account_id)} options={sourceOptions.map((account) => ({ value: String(account.id), label: account.name }))} onChange={chooseAccount} /></td>}
+      <td className="has-cell-editor bp-schedule-select" data-column="frequency"><FilterSelect ariaLabel="Schedule frequency" sessionId="schedule" onAdvance={focusNextLedgerCell} autoFocus={false} popupWidth={146} value={draft.definition.frequency} options={SCHEDULE_FREQUENCIES} onChange={(value) => change({ frequency: value as ScheduleFrequency })} /></td>
+      <td className="has-cell-editor" data-column="date"><LedgerDatePicker onAdvance={focusNextLedgerCell} ariaLabel="Schedule next date" sessionId="schedule" value={draft.definition.next_date} onChange={(value) => change({ next_date: value, anchor_day: null, end_date: draft.definition.end_date !== null && draft.definition.end_date < value ? value : draft.definition.end_date })} /></td>
+      <td className="has-cell-editor" data-column="end_date">{draft.definition.end_date === null
+        ? <button className="bp-cell-picker" type="button" aria-label="Add an end date" onClick={() => change({ end_date: draft.definition.next_date })}><span className="is-empty">No end</span><CalendarPlus aria-hidden="true" /></button>
+        : <span className="bp-schedule-end-edit"><LedgerDatePicker onAdvance={focusNextLedgerCell} ariaLabel="Schedule end date" sessionId="schedule" value={draft.definition.end_date} onChange={(value) => change({ end_date: value })} /><button className="bp-schedule-clear" type="button" aria-label="Remove end date" title="Remove end date" onClick={() => change({ end_date: null })}><X aria-hidden="true" /></button></span>}</td>
+      <td className="has-cell-editor" data-column="payee"><span className="bp-payee-cell"><LedgerOptionPicker onAdvance={(trigger) => { if (draft.definition.transfer_account_id !== null) focusEntryField('schedule', 'transfer_payee_id'); else focusNextLedgerCell(trigger) }} ariaLabel="Schedule payee" sessionId="schedule" value={draft.definition.payee_id} options={ledgerPayeeOptions(payees, draft.definition.payee_id)} emptyLabel="Choose payee" allowEmpty={false} onChange={(payeeId) => { dismissTransferShortcut(); change({ payee_id: payeeId }) }} onEditPayee={editPayee} onCreatePayee={createQuickPayee} createPending={createPending} createError={createError?.field === 'payee_id' ? createError.message : null} createRecovery={createRecovery} onRecoverCreate={() => recoverQuickCreate('payee_id')} onCreateQueryChange={() => setCreateError(null)} /><LedgerTransferPicker ariaLabel="Schedule transfer" sessionId="schedule" accounts={accounts} sourceAccountId={draft.definition.account_id} value={draft.definition.transfer_account_id} onChange={(transfer_account_id) => { dismissTransferShortcut(); change({ transfer_account_id }) }} tabIndex={draft.entryOrigin === 'schedule' ? -1 : undefined} onAdvance={() => focusEntryField('schedule', 'payee')} /></span></td>
+      <td className="has-cell-editor" data-column="category"><LedgerCategoryPicker onAdvance={focusNextLedgerCell} ariaLabel="Schedule category" sessionId="schedule" value={draft.definition.category_id} categories={categories} emptyLabel="Uncategorized" onChange={(categoryId) => change({ category_id: categoryId })} /></td>
+      <td className="has-cell-editor" data-column="memo"><LedgerMemoInput value={draft.definition.memo} onChange={(memo) => change({ memo })} onCommit={() => save()} onCancel={requestCancel} /></td>
+      {separateAmountColumns
+        ? (['outflow', 'inflow'] as const).map((direction) => <td key={direction} className="has-cell-editor" data-column={direction}><LedgerDirectionalAmountInput aria-label={`Schedule ${direction}`} value={draft.amount} direction={direction} onChange={(amount) => setDraft((current) => current ? { ...current, amount } : null)} /></td>)
+        : <td className="has-cell-editor" data-column="amount_cents"><LedgerAmountInput value={draft.amount} onChange={(amount) => setDraft((current) => current ? { ...current, amount } : null)} onCommit={() => save()} onCancel={requestCancel} /></td>}
+      <td className="has-cell-editor" data-column="match_tolerance_cents" title={TOLERANCE_TITLE}><LedgerAmountInput ariaLabel="Schedule +/- Match" value={draft.tolerance} onChange={(tolerance) => setDraft((current) => current ? { ...current, tolerance } : null)} onCommit={() => save()} onCancel={requestCancel} /></td>
+      {balanceVisible && <td data-column="projected_balance_cents" />}
+      <td data-column="actions"><LedgerEditorActions noun="schedule" isNew={!draft.original} disabled={locked} unchanged={!editorChanged} onSave={save} onCancel={requestCancel} /></td>
+    </tr>
+    {draft.definition.transfer_account_id !== null && <tr ref={transferSubrowRef} className="bp-schedule-transfer-subrow" data-ledger-edit-session="schedule" inert={pending || createPending || createRecovery} aria-busy={pending || createPending} onKeyDownCapture={editorKeyCapture} onKeyDown={keyActions}>
+      <td colSpan={editorColumnCount}>
+        <div className="bp-schedule-transfer-subrow-inner" role="group" aria-label="Transfer details">
+          <span className="bp-schedule-transfer-lead">
+            <CornerDownRight aria-hidden="true" />
+            {transferDirection(draftAmountCents)} {draftTargetAccount?.name ?? 'Unavailable account'}
+          </span>
+          <span className="bp-schedule-transfer-field" data-entry-field="transfer_payee_id">
+            <span className="bp-schedule-transfer-label">Receiving Payee</span>
+            <LedgerOptionPicker
+              ariaLabel={`Receiving payee in ${draftTargetAccount?.name ?? 'target account'}${draft.transferPayeeSuggestionKey ? ', suggested' : ''}`}
+              sessionId="schedule"
+              value={effectiveTransferPayeeId}
+              options={ledgerPayeeOptions(payees, effectiveTransferPayeeId)}
+              emptyLabel="Choose payee"
+              allowEmpty={false}
+              onAdvance={() => focusEntryField('schedule', 'category')}
+              onChange={(transfer_payee_id) => change({ transfer_payee_id: transfer_payee_id === draft.definition.payee_id ? null : transfer_payee_id })}
+              onCreatePayee={(name) => createQuickPayee(name, 'transfer_payee_id')}
+              createPending={createPending}
+              createError={createError?.field === 'transfer_payee_id' ? createError.message : null}
+              createRecovery={createRecovery}
+              onRecoverCreate={() => recoverQuickCreate('transfer_payee_id')}
+              onCreateQueryChange={() => setCreateError(null)}
+            />
+          </span>
+          {draft.transferPayeeSuggestionKey && <span className="bp-schedule-transfer-suggested" role="status">Suggested</span>}
+          {draftAmountCents !== 0 && <span className="bp-schedule-transfer-note">Posts <strong className={-draftAmountCents > 0 ? 'is-positive' : 'is-negative'}>{money(-draftAmountCents, true)}</strong> there</span>}
+          <Button size="sm" variant="quiet" className="bp-schedule-transfer-clear" disabled={locked} onClick={() => { change({ transfer_account_id: null }); requestAnimationFrame(() => focusEntryField('schedule', 'payee')) }}>Clear transfer</Button>
+        </div>
+      </td>
+    </tr>}
+  </>
 
   const openRowMenu = (row: ScheduledTransaction, origin: HTMLElement, left: number, top: number) => {
     const open = (current: ScheduledTransaction) => {
@@ -808,11 +903,15 @@ function ScheduleLookAheadMenu({ value, onChange, showProjectedBalance, onProjec
 function ScheduleTransferBadge({ row, accountName, blocked, onGoToSchedule, onRemove, onRequestOpen }: { onRequestOpen: (open: () => void) => void; row: ScheduledTransaction; accountName: string; blocked: boolean; onGoToSchedule: (ownerId: number) => void; onRemove: () => void }) {
   const [confirming, setConfirming] = useState(false)
   const mirror = row.mirror
+  const receivingPayee = row.transfer_payee_name ?? row.payee_name
   return <TransferPopover onRequestOpen={onRequestOpen} triggerLabel={`Transfer with ${accountName}; scheduled`} direction={transferDirection(row.amount_cents)} accountName={accountName} onOpen={() => setConfirming(false)}>{(close) => mirror
     ? <div className="bp-transfer-popover-actions"><Button size="md" onClick={() => { close(false); onGoToSchedule(mirror.account_id) }}>Go to schedule</Button></div>
-    : <div className={`bp-transfer-popover-actions${confirming ? ' is-confirming' : ''}`}>{confirming
-      ? <><p className="bp-callout bp-callout--danger">Future occurrences will post only in {row.account_name} and stop creating a linked transaction in {accountName}. Payee and Category stay.</p><Button size="md" onClick={() => setConfirming(false)}>Cancel</Button><Button size="md" variant="danger" disabled={blocked} onClick={() => { close(false); onRemove() }}>Remove</Button></>
-      : <Button size="md" variant="danger" disabled={blocked || !row.allowed_actions.includes('edit')} onClick={() => setConfirming(true)}>Remove</Button>}</div>}</TransferPopover>
+    : <>
+      {!confirming && receivingPayee && <div className="bp-transfer-popover-detail"><span>Payee in {accountName}</span><strong title={receivingPayee}>{receivingPayee}</strong></div>}
+      <div className={`bp-transfer-popover-actions${confirming ? ' is-confirming' : ''}`}>{confirming
+        ? <><p className="bp-callout bp-callout--danger">Future occurrences will post only in {row.account_name} and stop creating a linked transaction in {accountName}. {row.transfer_payee_id !== null ? 'Source Payee and Category stay; the receiving Payee is cleared.' : 'Payee and Category stay.'}</p><Button size="md" onClick={() => setConfirming(false)}>Cancel</Button><Button size="md" variant="danger" disabled={blocked} onClick={() => { close(false); onRemove() }}>Remove</Button></>
+        : <Button size="md" variant="danger" disabled={blocked || !row.allowed_actions.includes('edit')} onClick={() => setConfirming(true)}>Remove</Button>}</div>
+    </>}</TransferPopover>
 }
 
 function ScheduleRowMenu({ menu, bulk, accounts, onDismiss, onSend, onEnterNow, onSkip, onEdit, onDelete, onOpenAccount }: {

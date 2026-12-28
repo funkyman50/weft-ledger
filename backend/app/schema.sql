@@ -102,12 +102,14 @@ CREATE TABLE scheduled_transactions (
     anchor_day INTEGER NOT NULL CHECK (anchor_day BETWEEN 1 AND 31),
     payee_id INTEGER NOT NULL REFERENCES payees (id),
     transfer_account_id INTEGER REFERENCES accounts (id),
+    transfer_payee_id INTEGER REFERENCES payees (id),
     category_id INTEGER REFERENCES categories (id),
     memo TEXT NOT NULL,
     amount_cents INTEGER NOT NULL,
     match_tolerance_cents INTEGER NOT NULL DEFAULT 0 CHECK (typeof(match_tolerance_cents) = 'integer' AND match_tolerance_cents BETWEEN 0 AND 9007199254740991),
     end_date DATE,
-    CHECK (end_date IS NULL OR end_date >= next_date)
+    CHECK (end_date IS NULL OR end_date >= next_date),
+    CHECK (transfer_account_id IS NOT NULL OR transfer_payee_id IS NULL)
 );
 CREATE INDEX ix_scheduled_transactions_due ON scheduled_transactions (next_date);
 
@@ -317,4 +319,4 @@ CREATE TABLE account_balance_observations (
 );
 CREATE INDEX ix_account_balance_observations_account_recorded ON account_balance_observations (account_id, recorded_at, id);
 
-PRAGMA user_version = 38;
+PRAGMA user_version = 39;
