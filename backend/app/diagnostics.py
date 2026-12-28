@@ -20,7 +20,7 @@ from starlette.staticfiles import StaticFiles
 
 MAX_FILE_BYTES = 5 * 1024 * 1024
 MAX_EVENT_BYTES = 8192
-LIFECYCLE_RULE_VERSION = 14
+LIFECYCLE_RULE_VERSION = 16
 _context: ContextVar[dict[str, object] | None] = ContextVar("diagnostics", default=None)
 _numeric_fields = {
     "status", "duration_ms", "item_id", "followup", "page", "added", "modified",

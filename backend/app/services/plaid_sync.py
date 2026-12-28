@@ -422,6 +422,7 @@ def _update(
     when, amount, description = transaction_values(raw)
     from app.services import bank_continuity
 
+    inferred_conflict = bank_continuity.inferred_conflict(db, txn)
     bank_continuity.before_amount_change(db, txn, amount)
     old_amount = txn.amount_cents if previous_amount is None else previous_amount
     pending_resolved = (
@@ -451,7 +452,7 @@ def _update(
     )
     txn.status = "cleared" if posted else "pending"
     txn.pending_resolved = pending_resolved
-    if posted:
+    if posted or inferred_conflict:
         txn.pending_replacement_id = None
     if posted or amount != old_amount:
         txn.manually_cleared = False
@@ -771,7 +772,7 @@ def _apply_fetched_item(
         if previously_replaced_ids
         else set()
     )
-    inferred_matches = pending_lifecycle.reconcile_inferred(db, affected, auto_hide_ids=newly_removed_ids | displaced_ids)
+    inferred_matches = pending_lifecycle.reconcile_inferred(db, affected, auto_hide_ids=newly_removed_ids | displaced_ids, recheck_conflicts=True)
     db.flush()
     pending_lifecycle.prune_expired(db, affected)
     db.flush()

@@ -40,6 +40,20 @@ The implemented ranked continuity does not settle every provider chronology ques
 
 Before resolving a new example, privately capture both local and provider IDs, removal and predecessor links, raw bank facts, saved edits and which row contributes to Working. Keep both rows, and compare after a later ordinary successful sync. The investigation authorizes neither a provider event store nor further automatic merge rules.
 
+### Matching path inconsistencies
+
+Found in a 2026-12-28 audit of the matching paths. These remain open.
+
+Contract mismatches, reproduced on disposable data unless marked as source-traced:
+
+- **Stale tolerance suggestion:** a bulk Payee change clears an entry's tolerance but leaves its suggested match, because `bulk_apply` does not reconcile matching.
+- **Conversion competition:** proposals drop pairs with Payee or relationship conflicts before choosing the closest pair, so a farther pair can start accepted beside a same-day conflict. The selection step was reproduced; the full conversion flow was not.
+- **Conversion Payee conflict (source-traced):** a bank Payee name that is not saved yet counts as no conflict, but the same name conflicts once saved.
+- **Transfer discovery scope (source-traced):** a sync with changes, or a deletion, checks only the changed rows. Existing rows made eligible by that work wait for a later sync without changes.
+- **Resolve pending recommendation (source-traced):** it ignores competing live pending rows that automatic continuity ranks.
+
+Accepted behavior: a tolerant tie left for review can match on the next sync, after an exact match removes the competitor.
+
 ## Acceptance gaps
 
 ### Screen readers and input methods

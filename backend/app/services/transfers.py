@@ -1052,11 +1052,21 @@ def reconcile_automatic(db: Session, account_ids: set[int], *, transaction_ids: 
                             record_lifecycle(db, "transfers", "blocked", "destination_conflict", account_id=first.account_id, transaction_id=first.id, candidate_id=second.id, date_distance=distance, inverse_amount=True)
                         continue
                     edges.append({"key": f"{first.id}:{second.id}", "feed_id": first.id, "history_id": second.id, "distance": distance, "automatic_eligible": True})
+    rejected_records = db.scalars(select(AutomaticTransferLink).where(AutomaticTransferLink.state == "rejected")).all()
+    if rejected_records:
+        members = {identifier: _transfer_members(db, pool[identifier]) for edge in edges for identifier in (edge["feed_id"], edge["history_id"])}
+        rejected_keys = {
+            edge["key"] for edge in edges
+            if any(record.outflow_transaction_id in members[edge["feed_id"]] and record.inflow_transaction_id in members[edge["history_id"]] for record in rejected_records)
+        }
+        for edge in edges:
+            if edge["key"] in rejected_keys and {pool[edge["feed_id"]].account_id, pool[edge["history_id"]].account_id} & account_ids:
+                record_lifecycle(db, "transfers", "blocked", "negative_decision", account_id=pool[edge["feed_id"]].account_id, transaction_id=edge["feed_id"], candidate_id=edge["history_id"], date_distance=edge["distance"], inverse_amount=True)
+        edges = [edge for edge in edges if edge["key"] not in rejected_keys]
     seed_ids = {row.id for row in seeds}
     selected = matching.mutual_closest_edge_keys(edges)
     candidate_counts = Counter(edge["feed_id"] for edge in edges)
     peer_counts = Counter(edge["history_id"] for edge in edges)
-    rejected_records = db.scalars(select(AutomaticTransferLink).where(AutomaticTransferLink.state == "rejected")).all()
     count = 0
     for edge in edges:
         if edge["feed_id"] not in seed_ids and edge["history_id"] not in seed_ids:
@@ -1070,10 +1080,6 @@ def reconcile_automatic(db: Session, account_ids: set[int], *, transaction_ids: 
         evidence = {"account_id": first.account_id, "transaction_id": first.id, "candidate_id": second.id, "date_distance": edge["distance"], "candidate_count": candidate_counts[first.id], "peer_count": peer_counts[second.id], "inverse_amount": True, "currency_equal": bool(first_raw.get("iso_currency_code")) and first_raw.get("iso_currency_code") == second_raw.get("iso_currency_code"), "provider_evidence": matching.provider_transfer_evidence(first, types) and matching.provider_transfer_evidence(second, types)}
         if edge["key"] not in selected or edge["distance"] > 6:
             record_lifecycle(db, "transfers", "blocked", "not_mutual_closest" if edge["key"] not in selected else "date_window", **evidence)
-            continue
-        first_members, second_members = _transfer_members(db, first), _transfer_members(db, second)
-        if any(record.outflow_transaction_id in first_members and record.inflow_transaction_id in second_members for record in rejected_records):
-            record_lifecycle(db, "transfers", "blocked", "negative_decision", **evidence)
             continue
         reason = _automatic_reason(first, second, eligible[first.id][2], eligible[second.id][2], lookups.accounts)
         if reason is None:

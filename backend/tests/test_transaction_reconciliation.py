@@ -13,7 +13,7 @@ from app.models import (
     TransactionMatch,
 )
 from app.schemas import LedgerFilter, Target
-from app.services import bank_continuity, commands, ledger, ledger_history, ledger_projection, payees, pending_lifecycle
+from app.services import bank_continuity, commands, ledger, ledger_history, ledger_projection, payees, pending_lifecycle, transfer_links
 from app.services import transaction_matching as matching
 from sqlalchemy import select
 
@@ -188,6 +188,55 @@ class TransactionReconciliationHandlerTests(unittest.TestCase):
         )
         self.assertIsNotNone(alternative_relation)
         self.assertEqual(alternative_relation.state, "suggested")
+
+    def test_blocked_closest_pair_does_not_release_a_farther_automatic_match(self):
+        account = self._account("Checking")
+        first, second = self._account("First target"), self._account("Second target")
+        near_bank = self._plaid(account, "near-bank", date(2026, 9, 5))
+        far_bank = self._plaid(account, "far-bank", date(2026, 9, 8))
+        near_bank.transfer_account_id = far_bank.transfer_account_id = first.id
+        blocked = self._manual(account, date(2026, 9, 5))
+        blocked.transfer_account_id = second.id
+        waiting = self._manual(account, date(2026, 9, 6))
+        waiting.transfer_account_id = first.id
+        self.db.commit()
+
+        matching.reconcile(self.db, {account.id}, allow_automatic=True, expire_stale=True)
+        self.db.commit()
+
+        self.assertEqual(
+            [(row.feed_transaction_id, row.history_transaction_id, row.state) for row in self.db.scalars(select(TransactionMatch))],
+            [(near_bank.id, blocked.id, "suggested")],
+        )
+
+    def test_inferred_pending_conflict_stays_visible_past_retention(self):
+        account, savings = self._account("Checking"), self._account("Savings")
+        self._link(account)
+
+        def linked_transfer(transaction):
+            partner = self._manual(savings, date(2026, 9, 5))
+            partner.amount_cents = 2500
+            partner.transfer_account_id, transaction.transfer_account_id = account.id, savings.id
+            transfer_links.link(transaction, partner)
+            self.db.flush()
+
+        pending = self._plaid(account, "removed-pending", date(2026, 9, 5))
+        pending.status, pending.plaid_removed_at = "pending", datetime.now()
+        linked_transfer(pending)
+        bank_continuity.reconcile(self.db, {account.id}, auto_hide_ids={pending.id})
+        self.db.commit()
+        self.assertTrue(pending.pending_resolved)
+
+        posted = self._plaid(account, "posted", date(2026, 9, 5))
+        linked_transfer(posted)
+        bank_continuity.reconcile(self.db, {account.id})
+        pending.plaid_removed_at -= timedelta(days=15)
+        self.db.commit()
+
+        self.assertEqual(pending_lifecycle.prune_expired(self.db, {account.id}), 0)
+        self.assertTrue(ledger_projection.missing_pending(pending))
+        self.assertIsNotNone(pending.transfer_partner_id)
+        self.assertEqual(pending.pending_replacement_id, posted.id)
 
     def test_undo_redo_restores_detached_bank_clearance_and_balances(self):
         account = self._account("Detached bank")

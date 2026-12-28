@@ -327,12 +327,17 @@ def _pending_name_agrees(source, target):
     return matched
 
 
-def _pair_block_reason(db, source, target, kind, now):
+def inferred_conflict(db, pending):
+    target = db.get(Transaction, pending.pending_replacement_id) if pending.pending_replacement_id is not None else None
+    return target is not None and (target.plaid_raw or {}).get("pending_transaction_id") != pending.plaid_txn_id
+
+
+def _pair_block_reason(db, source, target, kind, now, *, retained=False):
     continuing = source.feed_replacement_id == target.id
     forwarded = target.feed_replacement_id is not None
     if source.amount_cents != target.amount_cents:
         return "amount_changed"
-    if not available_bank_row(source, now, retained=continuing) or not available_bank_row(target, now, retained=continuing and forwarded):
+    if not available_bank_row(source, now, retained=continuing or retained) or not available_bank_row(target, now, retained=continuing and forwarded):
         return "bank_record_unavailable"
     distance = abs((source.date - target.date).days)
     if kind == "inferred_pending":
@@ -369,13 +374,19 @@ class _CandidateEdge(NamedTuple):
 
 
 def _claimed_target_ids(db, account_id):
-    return set(
-        db.scalars(
-            select(BankContinuity.target_transaction_id)
-            .join(Transaction, Transaction.id == BankContinuity.target_transaction_id)
-            .where(Transaction.account_id == account_id, BankContinuity.state == "active")
-        ).all()
+    associated = db.scalars(
+        select(BankContinuity.target_transaction_id)
+        .join(Transaction, Transaction.id == BankContinuity.target_transaction_id)
+        .where(Transaction.account_id == account_id, BankContinuity.state == "active")
     )
+    conflicted = db.scalars(
+        select(Transaction.pending_replacement_id).where(
+            Transaction.account_id == account_id,
+            Transaction.pending_replacement_id.is_not(None),
+            Transaction.pending_resolved.is_(False),
+        )
+    )
+    return {*associated, *conflicted}
 
 
 def _eligible_edges(db, pool, claimed_targets, now, *, exclude_sources=()):
@@ -513,12 +524,37 @@ def eligible_posted_candidate(db: Session, pending: Transaction) -> tuple[Transa
     return (winner.target, "") if winner is not None else (None, reason)
 
 
+def _recheck_conflicts(db, rows, now):
+    associated, stale_ids = 0, set()
+    for source in rows:
+        if source.pending_resolved or not inferred_conflict(db, source):
+            continue
+        target = db.get(Transaction, source.pending_replacement_id)
+        source.pending_replacement_id = None
+        if (
+            target.feed_replacement_id is not None or target.pending_resolved or target.bank_continuity is not None
+            or _pair_block_reason(db, source, target, "inferred_posted", now, retained=True) is not None
+        ):
+            stale_ids.add(source.id)
+            continue
+        try:
+            associate(db, source, target, "inferred_posted")
+            associated += 1
+        except AppError as error:
+            if not error.code.startswith(("lifecycle_", "match_")):
+                raise
+            source.pending_replacement_id = target.id
+    db.flush()
+    return associated, stale_ids
+
+
 def reconcile(
     db: Session,
     account_ids: set[int],
     *,
     auto_hide_ids: set[int] | None = None,
     exclude_source_ids: set[int] | None = None,
+    recheck_conflicts: bool = False,
 ) -> int:
     from app.services import pending_lifecycle
 
@@ -531,6 +567,10 @@ def reconcile(
             _auto_hide_rows(db, account_id, hide_candidates, keep_visible_ids=set())
             continue
         seeds = list(db.scalars(select(Transaction).where(Transaction.account_id == account_id, Transaction.source == "plaid", Transaction.status == "pending")).all())
+        if recheck_conflicts:
+            associated, stale_ids = _recheck_conflicts(db, seeds, now)
+            count += associated
+            hide_candidates |= stale_ids
         active = _records(db, {row.id for row in seeds})
         seed_rows = {row.id: row for row in seeds if row.feed_replacement_id is None and available_bank_row(row, now)}
         for record in active:
@@ -550,7 +590,7 @@ def reconcile(
         neighborhood_counts = Counter(row.amount_cents for row in pool)
         released_ids: set[int] = set()
         for association in active:
-            if association.kind in ("inferred_posted", "inferred_pending"):
+            if association.kind in ("inferred_posted", "inferred_pending") and association.target_transaction.pending_replacement_id is None:
                 reason = _pair_block_reason(db, association.source_transaction, association.target_transaction, association.kind, now)
                 if reason is not None:
                     released_ids.add(association.source_transaction_id)
@@ -558,10 +598,11 @@ def reconcile(
         db.flush()
         claimed_targets = _claimed_target_ids(db, account_id)
         structural_conflict_ids: set[int] = set()
+        posted_conflicts: list[_CandidateEdge] = []
         by_source, by_target = _eligible_edges(db, pool, claimed_targets, now, exclude_sources=excluded_sources)
         tied_before = _tied_sources(by_source, by_target)
         while True:
-            associated = False
+            progressed = False
             for source_id in by_source:
                 if source_id in structural_conflict_ids:
                     continue
@@ -572,14 +613,19 @@ def reconcile(
                     if associate(db, winner.source, winner.target, winner.kind) is not None:
                         claimed_targets.add(winner.target.id)
                         count += 1
-                        associated = True
+                        progressed = True
                         break
                 except AppError as error:
                     if not error.code.startswith(("lifecycle_", "match_")):
                         raise
                     structural_conflict_ids.add(winner.source.id)
+                    if winner.kind == "inferred_posted" and winner.source.plaid_removed_at is not None:
+                        posted_conflicts.append(winner)
+                        excluded_sources.add(winner.source.id)
+                        claimed_targets.add(winner.target.id)
+                        progressed = True
                     record_lifecycle(db, "bank_continuity", "blocked", error.code, account_id=account_id, transaction_id=winner.source.id, candidate_id=winner.target.id, association_kind=winner.kind)
-            if not associated:
+            if not progressed:
                 break
             by_source, by_target = _eligible_edges(db, pool, claimed_targets, now, exclude_sources=excluded_sources)
         tied_after = _tied_sources(by_source, by_target) - structural_conflict_ids
@@ -592,6 +638,10 @@ def reconcile(
                 date_distance=abs((edge.source.date - edge.target.date).days),
                 neighborhood_count=neighborhood_counts[edge.source.amount_cents],
             )
+        for edge in posted_conflicts:
+            edge.source.pending_replacement_id = edge.target.id
+            edge.source.pending_resolved = False
+            edge.target.approved = False
         _auto_hide_rows(
             db, account_id,
             hide_candidates | released_ids | (tied_before - tied_after),

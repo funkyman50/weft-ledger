@@ -43,8 +43,6 @@ def _pair(db: Session, pending_id: int, cleared_id: int | None = None):
             "This transaction is not a missing pending Plaid row",
             422,
         )
-    if cleared_id is None and pending.pending_replacement_id is not None:
-        cleared_id = pending.pending_replacement_id
     if cleared_id is None:
         return pending, None
     cleared = db.get(Transaction, cleared_id)
@@ -70,12 +68,12 @@ def _recommend(db: Session, pending: Transaction) -> tuple[Transaction | None, s
     from app.services import bank_continuity
 
     if pending.pending_replacement_id is not None:
-        linked = db.get(Transaction, pending.pending_replacement_id)
-        if linked is not None:
-            return (
-                linked,
-                "Provider linked this pending transaction to the cleared transaction.",
-            )
+        _, linked = _pair(db, pending.id, pending.pending_replacement_id)
+        return linked, (
+            "This cleared transaction is the closest match, but the two conflict and need review."
+            if bank_continuity.inferred_conflict(db, pending)
+            else "Provider linked this pending transaction to the cleared transaction."
+        )
     candidate, competition_reason = bank_continuity.eligible_posted_candidate(db, pending)
     if competition_reason or candidate is None:
         return None, competition_reason
@@ -304,6 +302,7 @@ def reconcile_inferred(
     *,
     auto_hide_ids: set[int] | None = None,
     exclude_source_ids: set[int] | None = None,
+    recheck_conflicts: bool = False,
 ) -> int:
     from app.services import bank_continuity
 
@@ -312,6 +311,7 @@ def reconcile_inferred(
         account_ids,
         auto_hide_ids=auto_hide_ids,
         exclude_source_ids=exclude_source_ids,
+        recheck_conflicts=recheck_conflicts,
     )
 
 
@@ -429,10 +429,14 @@ def hide(db: Session, targets: list[Target]) -> None:
 
 
 def unhide(db: Session, targets: list[Target]) -> None:
+    from app.services import bank_continuity
+
     selected = ledger_projection.selected_targets(
         db, targets, lambda item: "unhide_pending" in item["allowed_actions"], scope="hidden_pending"
     )
     for row, _, _ in selected:
+        if bank_continuity.inferred_conflict(db, row):
+            row.pending_replacement_id = None
         row.pending_resolved = False
     db.flush()
 

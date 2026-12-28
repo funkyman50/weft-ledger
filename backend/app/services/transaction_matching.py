@@ -26,6 +26,7 @@ from app.services.ledger_history import record_lifecycle
 
 AUTOMATIC_DATE_TOLERANCE_DAYS = 6
 SUGGESTION_DATE_TOLERANCE_DAYS = 7
+PROVIDER_IDENTITY_FIELDS = {"transaction_id", "pending_transaction_id", "datetime", "authorized_datetime"}
 
 
 @dataclass(frozen=True)
@@ -207,6 +208,60 @@ def deterministic_edge_keys(edges: list[dict]) -> set[str]:
     return selected
 
 
+def _payees_conflict(session: Session, first_id: int, second_id: int) -> bool:
+    if first_id == second_id:
+        return False
+    kinds = [payee.kind for payee in (session.get(Payee, first_id), session.get(Payee, second_id)) if payee is not None]
+    return len(kinds) == 2 and all(kind in ("ordinary", "myself") for kind in kinds)
+
+
+def _interchangeable_groups(session: Session, banks: list[Transaction], facts: dict[int, ledger_projection.EffectiveFacts]) -> list[list[Transaction]]:
+    crowded = Counter((bank.date, bank.amount_cents) for bank in banks)
+    candidates = [
+        bank for bank in banks
+        if crowded[bank.date, bank.amount_cents] > 1
+        and bank.status in ("cleared", "reconciled")
+        and bank.transfer_partner_id is None
+    ]
+    groups: dict[tuple, list[Transaction]] = {}
+    for bank in sorted(candidates, key=lambda row: row.id):
+        effective = facts[bank.id]
+        payee = session.get(Payee, effective["payee_id"])
+        if payee is None or payee.kind not in ("ordinary", "myself"):
+            continue
+        raw = {key: value for key, value in (bank.plaid_raw or {}).items() if key not in PROVIDER_IDENTITY_FIELDS}
+        key = (
+            bank.date, bank.amount_cents, bank.status, bank.approved, bank.description,
+            effective["payee_id"], effective["transfer_account_id"], allocations.semantic(effective["category"]),
+            effective["memo"], effective["flag"], json.dumps(raw, sort_keys=True),
+        )
+        groups.setdefault(key, []).append(bank)
+    return [group for group in groups.values() if len(group) > 1]
+
+
+def _interchangeable_edge_keys(session: Session, edges: list[dict], held: set[int], facts: dict[int, ledger_projection.EffectiveFacts]) -> set[str]:
+    groups = _interchangeable_groups(session, list({edge["feed_id"]: edge["bank"] for edge in edges}.values()), facts)
+    for group in groups:
+        members = {bank.id for bank in group}
+        own = [edge for edge in edges if edge["feed_id"] in members and edge["automatic_eligible"]]
+        distance = min((edge["distance"] for edge in own), default=None)
+        if distance is None or distance > AUTOMATIC_DATE_TOLERANCE_DAYS:
+            continue
+        closest = {edge["history_id"]: edge["plan"] for edge in own if edge["distance"] == distance}
+        if len(closest) > len(group):
+            continue
+        if all(
+            plan.id not in held
+            and facts[plan.id]["payee_id"] == facts[group[0].id]["payee_id"]
+            and {edge["feed_id"] for edge in edges if edge["history_id"] == plan.id and edge["automatic_eligible"] and edge["distance"] <= distance} == members
+            and _transfer_admission(session, group[0], plan)[0]
+            for plan in closest.values()
+        ):
+            plans = sorted(closest.values(), key=lambda row: (row.date, row.id))
+            return {f"{bank.id}:{plan.id}" for bank, plan in zip(group, plans, strict=False)}
+    return set()
+
+
 @dataclass(frozen=True)
 class Decision:
     outcome: str
@@ -355,6 +410,15 @@ def transfer_fixed_owner(session: Session, plaid: Transaction, planned: Transact
     ):
         return relation.transfer_source
     return policy["fixed_owner"]
+
+
+def _transfer_admission(session: Session, bank: Transaction, plan: Transaction) -> tuple[bool, str | None]:
+    try:
+        owner = transfer_fixed_owner(session, bank, plan)
+        conflict = payee_identity.combination_facts(session, ledger_projection.effective_facts(session, bank), ledger_projection.effective_facts(session, plan))["targets_conflict"]
+    except AppError:
+        return False, None
+    return not conflict, owner
 
 
 def context_token(session: Session, plaid: Transaction, planned: Transaction) -> str:
@@ -515,8 +579,10 @@ def reconcile(
         pairs = _eligible(session, account_id)
         dismissed = _dismissed_pairs(session, account_id)
         held = {relation.history_transaction_id for relation in dismissed.values() if relation.matched_by is not None}
-        edge_keys = deterministic_edge_keys([
+        exact_edges: list[dict] = [
             {
+                "bank": bank,
+                "plan": plan,
                 "key": f"{bank.id}:{plan.id}",
                 "feed_id": bank.id,
                 "history_id": plan.id,
@@ -525,6 +591,44 @@ def reconcile(
             }
             for bank, plan, evidence in pairs
             if bank.amount_cents == plan.amount_cents
+        ]
+        exact_rows = {row.id: row for edge in exact_edges for row in (edge["bank"], edge["plan"])}
+        exact_facts = ledger_projection.effective_facts_for_rows(session, exact_rows.values())
+        payee_conflicts = {
+            edge["key"] for edge in exact_edges
+            if _payees_conflict(session, exact_facts[edge["feed_id"]]["payee_id"], exact_facts[edge["history_id"]]["payee_id"])
+        }
+        edge_keys: set[str] = set()
+        tied_keys: set[str] = set()
+        remaining = [edge for edge in exact_edges if edge["key"] not in payee_conflicts]
+        while True:
+            closest = mutual_closest_edge_keys([edge for edge in remaining if edge["automatic_eligible"]]) - edge_keys
+            edge_keys |= closest
+            settled = {
+                edge["key"] for edge in remaining
+                if edge["key"] in closest
+                and edge["history_id"] not in held
+                and edge["distance"] <= AUTOMATIC_DATE_TOLERANCE_DAYS
+                and _transfer_admission(session, edge["bank"], edge["plan"])[0]
+            }
+            if not settled and allow_automatic:
+                settled = _interchangeable_edge_keys(session, remaining, held, exact_facts)
+                tied_keys |= settled
+                edge_keys |= settled
+            if not settled:
+                break
+            used_banks = {edge["feed_id"] for edge in remaining if edge["key"] in settled}
+            used_plans = {edge["history_id"] for edge in remaining if edge["key"] in settled}
+            remaining = [edge for edge in remaining if edge["feed_id"] not in used_banks and edge["history_id"] not in used_plans]
+        open_keys = {edge["key"] for edge in remaining if edge["automatic_eligible"]}
+        unavailable = {
+            identifier for edge in exact_edges
+            if edge["key"] in edge_keys or edge["key"] in open_keys
+            for identifier in (edge["feed_id"], edge["history_id"])
+        }
+        edge_keys |= deterministic_edge_keys([
+            edge for edge in exact_edges
+            if edge["key"] in payee_conflicts and not {edge["feed_id"], edge["history_id"]} & unavailable
         ])
         exact = [(bank, plan) for bank, plan, _ in pairs if bank.amount_cents == plan.amount_cents and (bank.id, plan.id) not in dismissed]
         exact_banks, exact_plans = {bank.id for bank, _ in exact}, {plan.id for _, plan in exact}
@@ -571,17 +675,11 @@ def reconcile(
             relation = existing_relation or _pair(session, bank, plan)
             if relation.state == "dismissed":
                 continue
-            transfer_valid = True
-            try:
-                fixed_owner = transfer_fixed_owner(session, bank, plan)
-                if payee_identity.combination_facts(session, ledger_projection.effective_facts(session, bank), ledger_projection.effective_facts(session, plan))["targets_conflict"]:
-                    transfer_valid = False
-            except AppError:
-                transfer_valid = False
-                fixed_owner = None
+            transfer_valid, fixed_owner = _transfer_admission(session, bank, plan)
             if (
                 allow_automatic
                 and plan.id not in held
+                and f"{bank.id}:{plan.id}" not in payee_conflicts
                 and evidence.date_distance <= AUTOMATIC_DATE_TOLERANCE_DAYS
                 and transfer_valid
             ):
@@ -601,11 +699,11 @@ def reconcile(
                     if relation.category_source is not None:
                         sources["category_source"] = relation.category_source
                 decisions.append(Decision("automatic"))
-                record_lifecycle(session, "manual_matching", "matched", "mutual_closest" if bank.amount_cents == plan.amount_cents else "schedule_tolerance", account_id=account_id, transaction_id=bank.id, candidate_id=plan.id, relationship_id=relation.id, date_distance=evidence.date_distance, candidate_count=count, peer_count=peers, amount_equal=bank.amount_cents == plan.amount_cents, clearance_handoff=clearance_handoff, **sources)
+                record_lifecycle(session, "manual_matching", "matched", "interchangeable_bank_rows" if f"{bank.id}:{plan.id}" in tied_keys else "mutual_closest" if bank.amount_cents == plan.amount_cents else "schedule_tolerance", account_id=account_id, transaction_id=bank.id, candidate_id=plan.id, relationship_id=relation.id, date_distance=evidence.date_distance, candidate_count=count, peer_count=peers, amount_equal=bank.amount_cents == plan.amount_cents, clearance_handoff=clearance_handoff, **sources)
             elif created or relation.state != "suggested":
                 relation.state, relation.matched_by = "suggested", None
                 decisions.append(Decision("suggested"))
-                record_lifecycle(session, "manual_matching", "suggested", "unmatch_hold" if plan.id in held else "transfer_conflict" if not transfer_valid else "date_window" if evidence.date_distance > AUTOMATIC_DATE_TOLERANCE_DAYS else "manual_review", account_id=account_id, transaction_id=bank.id, candidate_id=plan.id, relationship_id=relation.id, date_distance=evidence.date_distance, candidate_count=count, peer_count=peers, amount_equal=bank.amount_cents == plan.amount_cents)
+                record_lifecycle(session, "manual_matching", "suggested", "unmatch_hold" if plan.id in held else "payee_conflict" if f"{bank.id}:{plan.id}" in payee_conflicts else "transfer_conflict" if not transfer_valid else "date_window" if evidence.date_distance > AUTOMATIC_DATE_TOLERANCE_DAYS else "manual_review", account_id=account_id, transaction_id=bank.id, candidate_id=plan.id, relationship_id=relation.id, date_distance=evidence.date_distance, candidate_count=count, peer_count=peers, amount_equal=bank.amount_cents == plan.amount_cents)
         for relation in session.scalars(
             select(TransactionMatch)
             .join(Transaction, TransactionMatch.feed_transaction_id == Transaction.id)
@@ -1008,10 +1106,9 @@ def matching_rationale(
 ) -> str:
     from app.services import payees
 
-    unequal = plaid.amount_cents != planned.amount_cents
     evidence = candidate_evidence(
-        matching_facts(plaid, ledger_projection.effective_facts(session, plaid)["payee_id"] if unequal else plaid.payee_id),
-        matching_facts(planned, ledger_projection.effective_facts(session, planned)["payee_id"] if unequal else planned.payee_id),
+        matching_facts(plaid, ledger_projection.effective_facts(session, plaid)["payee_id"]),
+        matching_facts(planned, ledger_projection.effective_facts(session, planned)["payee_id"]),
         payees.load_evaluator(session),
         allow_amount_difference=amounts_match(session, plaid, planned),
     )
